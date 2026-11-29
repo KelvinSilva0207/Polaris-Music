@@ -154,7 +154,12 @@ class LibraryRepository {
 
   Stream<ScanProgress> get scanProgress => scanner.progress;
 
-  Future<ScanSummary> scan() => scanner.scanAll();
+  /// Reparación diferida de carátulas: se llama tras el primer frame para no
+  /// retrasar la lectura de la biblioteca persistida.
+  Future<int> restoreArtworkPaths() => scanner.restoreArtworkPaths();
+
+  Future<ScanSummary> scan({bool force = false}) =>
+      scanner.scanAll(force: force);
 
   /// Carpetas de Metrolist presentes en el dispositivo, sin pedir permisos ni
   /// lanzar un escaneo. La UI las consulta para no mostrar errores molestos

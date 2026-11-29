@@ -15,7 +15,8 @@ import '../../../core/services/settings_service.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../../core/utils/logger.dart';
 import '../../../core/utils/metadata_text.dart';
-import '../domain/scan_index.dart';
+import '../domain/scan_index.dart'
+    show FileSignature, ScanIndex, pendingScanPaths;
 
 /// Progreso del escaneo de la biblioteca.
 class ScanProgress {
@@ -91,6 +92,7 @@ class _ScannedFile {
     required this.sampleRate,
     required this.format,
     required this.size,
+    required this.modifiedMs,
     this.artworkPath,
     this.lyrics,
     this.lyricsSynced = false,
@@ -110,6 +112,11 @@ class _ScannedFile {
   final int? sampleRate;
   final String format;
   final int size;
+  final int modifiedMs;
+
+  /// Huella calculada en el isolate junto a la metadata que se acaba de leer.
+  /// Evita un segundo `statSync` por pista en el isolate principal.
+  FileSignature get signature => FileSignature(size, modifiedMs);
 
   /// Ruta ya escrita en disco por el isolate (nunca bytes en memoria).
   final String? artworkPath;
@@ -135,6 +142,9 @@ class LibraryScanner {
   // metadata. 48 archivos podían retener decenas de MB de golpe; con 12 el
   // pico baja mucho y el escaneo sigue siendo rápido.
   static const int _batchSize = 12;
+  // Si la app se cierra a mitad de un escaneo largo, como mucho se reabren
+  // este número de pistas; el resto ya tiene su huella persistida.
+  static const int _indexFlushEvery = 200;
 
   final AppDatabase _db;
   final SettingsService? _settings;
@@ -164,10 +174,10 @@ class LibraryScanner {
       if (unique.isEmpty) return const ScanSummary();
       final Set<String> knownPaths = (await _tracks.allPaths()).toSet();
       final ScanIndex index = _readIndex();
-      final Set<String> pending = await _pendingPaths(
-        unique,
-        knownPaths,
-        index,
+      final Set<String> pending = await pendingScanPaths(
+        paths: unique,
+        knownPaths: knownPaths,
+        index: index,
       );
       return await _index(
         found: unique,
@@ -188,28 +198,16 @@ class LibraryScanner {
   ScanIndex _readIndex() =>
       ScanIndex(_settings?.scanIndex ?? const <String, String>{});
 
-  Future<Set<String>> _pendingPaths(
-    Set<String> found,
-    Set<String> knownPaths,
-    ScanIndex index,
-  ) async {
-    final Set<String> pending = <String>{};
-    for (final String path in found) {
-      final FileSignature? signature = FileSignature.read(path);
-      if (signature == null ||
-          !knownPaths.contains(path) ||
-          !index.isUnchanged(path, signature)) {
-        pending.add(path);
-      }
-    }
-    return pending;
-  }
-
   void _ensureNotRunning() {
     if (_running) throw StateError('Ya hay un escaneo en curso.');
   }
 
-  Future<ScanSummary> scanAll({bool removeMissing = true}) async {
+  /// [force] solo lo pide la acción “Escanear” del usuario (o un cambio de
+  /// carpetas). El arranque usa el índice y no reabre archivos sin cambios.
+  Future<ScanSummary> scanAll({
+    bool removeMissing = true,
+    bool force = false,
+  }) async {
     _ensureNotRunning();
     _running = true;
     try {
@@ -224,8 +222,15 @@ class LibraryScanner {
         );
       }
       final Set<String> knownPaths = (await _tracks.allPaths()).toSet();
-      final ScanIndex index = _readIndex();
-      final Set<String> pending = await _pendingPaths(found, knownPaths, index);
+      final ScanIndex index = force
+          ? ScanIndex(const <String, String>{})
+          : _readIndex();
+      final Set<String> pending = await pendingScanPaths(
+        paths: found,
+        knownPaths: knownPaths,
+        index: index,
+        force: force,
+      );
       final ScanSummary summary = await _index(
         found: found,
         pending: pending,
@@ -254,7 +259,10 @@ class LibraryScanner {
     int updated = 0;
     int failed = 0;
     int removed = 0;
-    ScanIndex nextIndex = index;
+    // Se acumulan y se aplican en bloque: `withSignature` por archivo copiaba
+    // el mapa completo tantas veces como pistas hubiera.
+    final Map<String, String> scannedSignatures = <String, String>{};
+    int flushedSignatures = 0;
 
     try {
       // Solo se abre lo que cambió. El resto ya está en Drift con sus
@@ -339,11 +347,9 @@ class LibraryScanner {
               }
 
               // Solo se guarda la huella de lo que se indexó con éxito: un
-              // fallo se reintenta en el próximo escaneo.
-              final FileSignature? signature = FileSignature.read(file.path);
-              if (signature != null) {
-                nextIndex = nextIndex.withSignature(file.path, signature);
-              }
+              // fallo se reintenta en el próximo escaneo. La firma ya viene del
+              // isolate, sin un segundo `stat` en el hilo de la interfaz.
+              scannedSignatures[file.path] = file.signature.encoded;
 
               if (isNew) {
                 inserted++;
@@ -369,8 +375,14 @@ class LibraryScanner {
           if (processed % (_batchSize * 10) == 0) {
             MemoryProbe.mark('scan:batch:$processed');
           }
+          if (scannedSignatures.length - flushedSignatures >=
+              _indexFlushEvery) {
+            await _persistIndex(index.withSignatures(scannedSignatures));
+            flushedSignatures = scannedSignatures.length;
+          }
         }
 
+        ScanIndex nextIndex = index.withSignatures(scannedSignatures);
         if (removeMissing && found.isNotEmpty) {
           final int before = await _tracks.count();
           await _tracks.deleteMissingPaths(found);
@@ -378,13 +390,11 @@ class LibraryScanner {
           removed = before - after;
           nextIndex = nextIndex.retainAll(found);
         }
+        if (scannedSignatures.isNotEmpty ||
+            (removeMissing && found.isNotEmpty)) {
+          await _persistIndex(nextIndex);
+        }
       });
-
-      // Una sola escritura al terminar: el índice puede ser grande y no debe
-      // notificar a la UI una vez por lote.
-      if (_settings != null) {
-        await _settings.setScanIndex(nextIndex.toMap());
-      }
       MemoryProbe.mark('scan:end');
 
       watch.stop();
@@ -403,6 +413,17 @@ class LibraryScanner {
     }
   }
 
+  Future<void> _persistIndex(ScanIndex value) async {
+    if (_settings == null) return;
+    try {
+      await _settings.setScanIndex(value.toMap(), notify: false);
+    } catch (error, stack) {
+      // Perder el índice solo encarece el próximo escaneo: nunca debe abortar
+      // la indexación que ya se hizo en la base de datos.
+      AppLog.w(_tag, 'No se pudo persistir el índice de escaneo', error, stack);
+    }
+  }
+
   /// Recupera rutas de carátula que un escaneo anterior dejó a NULL.
   ///
   /// Solo consulta nombres del caché en disco: no abre ni decodifica imágenes,
@@ -417,7 +438,11 @@ class LibraryScanner {
     int restored = 0;
     for (final TrackRow row in rows) {
       final String? current = row.artworkPath;
-      if (current != null && current.isNotEmpty && File(current).existsSync()) {
+      // async para no recorrer miles de rutas con `existsSync` antes de que
+      // la interfaz pueda mostrar las pistas ya indexadas.
+      if (current != null &&
+          current.isNotEmpty &&
+          await File(current).exists()) {
         continue;
       }
       final String? name = cached[FileUtils.fnv1a(row.path)];
@@ -471,6 +496,9 @@ Future<_ScannedFile?> _parseFile(
 ) async {
   final File file = File(path);
   try {
+    // Una sola llamada asíncrona aporta size y mtime. Antes se hacía aquí un
+    // `lengthSync()` y después otro `statSync()` en el hilo principal.
+    final FileStat stat = await file.stat();
     final AudioMetadata metadata = readMetadata(file, getImage: needArtwork);
     final String fallbackTitle = p.basenameWithoutExtension(path);
     final String rawArtist = (metadata.artist ?? '').trim();
@@ -517,7 +545,8 @@ Future<_ScannedFile?> _parseFile(
       bitrate: metadata.bitrate,
       sampleRate: metadata.sampleRate,
       format: FileUtils.extensionOf(path).toUpperCase(),
-      size: file.lengthSync(),
+      size: stat.size,
+      modifiedMs: stat.modified.millisecondsSinceEpoch,
       artworkPath: artworkPath,
       lyrics: lyrics.trim().isEmpty ? null : lyrics,
       lyricsSynced: lyrics.contains('['),

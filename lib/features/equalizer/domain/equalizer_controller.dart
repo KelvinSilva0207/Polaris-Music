@@ -119,6 +119,10 @@ class EqualizerController extends StateNotifier<EqualizerState> {
   static const Duration _liveDspWindow = Duration(milliseconds: 180);
 
   Timer? _dspDebounce;
+
+  /// Serializa las escrituras de `af`: si dos acciones rápidas se solapan,
+  /// la última configuración es la que queda en libmpv.
+  Future<void> _dspTail = Future<void>.value();
   StreamSubscription<EqualizerConfig?>? _profileSub;
   late final VoidCallback _dspDegradedListener;
   bool _controllerDisposed = false;
@@ -244,7 +248,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
   Future<void> setEnabled(bool value) async {
     await _flushPendingDsp();
     state = state.copyWith(enabled: value);
-    await _settings.setBool(AppConstants.keyEqEnabled, value);
+    await _settings.setBool(AppConstants.keyEqEnabled, value, notify: false);
     await _applyDsp();
   }
 
@@ -258,7 +262,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
     await _flushPendingDsp();
     if (state.pure == value) return;
     state = state.copyWith(pure: value);
-    await _settings.setPureAudio(value);
+    await _settings.setPureAudio(value, notify: false);
     await _applyDsp();
   }
 
@@ -337,11 +341,17 @@ class EqualizerController extends StateNotifier<EqualizerState> {
 
   Future<void> setParametricFilter(int index, ParametricFilter filter) async {
     if (index < 0 || index >= state.config.filters.length) return;
+    final ParametricFilter current = state.config.filters[index];
+    // Interruptor y tipo son decisiones discretas: deben oírse al instante.
+    // Frecuencia, ganancia y Q siguen el debounce del arrastre.
+    final bool discrete =
+        filter.enabled != current.enabled || filter.type != current.type;
+    if (discrete) await _flushPendingDsp();
     final List<ParametricFilter> filters = List<ParametricFilter>.of(
       state.config.filters,
     );
     filters[index] = filter;
-    await _update(state.config.copyWith(filters: filters), immediate: false);
+    await _update(state.config.copyWith(filters: filters), immediate: discrete);
   }
 
   Future<void> addParametricFilter() async {
@@ -368,6 +378,11 @@ class EqualizerController extends StateNotifier<EqualizerState> {
   }
 
   Future<void> setSub({bool? enabled, double? mix, double? crossoverHz}) async {
+    final bool discrete =
+        enabled != null && enabled != state.config.sub.enabled;
+    // La UI envía los tres valores en cada evento: sin esta comparación,
+    // encender el sub-armónico también esperaría al debounce del deslizador.
+    if (discrete) await _flushPendingDsp();
     await _update(
       state.config.copyWith(
         sub: state.config.sub.copyWith(
@@ -376,7 +391,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
           crossoverHz: crossoverHz,
         ),
       ),
-      immediate: mix == null && crossoverHz == null,
+      immediate: discrete || (mix == null && crossoverHz == null),
     );
   }
 
@@ -444,17 +459,27 @@ class EqualizerController extends StateNotifier<EqualizerState> {
     }
   }
 
-  Future<void> _applyDsp() async {
+  Future<void> _applyDsp() {
     _dspDebounce?.cancel();
+    _dspDebounce = null;
+    final EqualizerState snapshot = state;
+    _dspTail = _dspTail.catchError((Object _) {}).then((_) {
+      return _applyDspSnapshot(snapshot);
+    });
+    return _dspTail;
+  }
+
+  Future<void> _applyDspSnapshot(EqualizerState snapshot) async {
+    if (_controllerDisposed) return;
     final List<String> candidates = EqualizerDsp.buildFilterCandidates(
-      enabled: state.enabled,
-      gains: state.config.bands,
-      frequencies: state.config.frequencies,
-      preampDb: state.config.preampDb,
-      mode: state.config.mode,
-      filters: state.config.filters,
-      sub: state.config.sub,
-      pure: state.pure,
+      enabled: snapshot.enabled,
+      gains: snapshot.config.bands,
+      frequencies: snapshot.config.frequencies,
+      preampDb: snapshot.config.preampDb,
+      mode: snapshot.config.mode,
+      filters: snapshot.config.filters,
+      sub: snapshot.config.sub,
+      pure: snapshot.pure,
     );
     await _engine.setAudioFilter(
       candidates.first,
@@ -468,7 +493,11 @@ class EqualizerController extends StateNotifier<EqualizerState> {
   void _scheduleDsp() {
     _dspDebounce?.cancel();
     _dspDebounce = Timer(_liveDspWindow, () {
-      unawaited(_flushPendingDsp().then((_) => _applyDsp()));
+      _dspDebounce = null;
+      // El audio se actualiza antes de tocar la base de datos: esperar a la
+      // persistencia añadía latencia al soltar el deslizador.
+      unawaited(_applyDsp());
+      unawaited(_persistConfig());
     });
   }
 
@@ -491,7 +520,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
   /// perfil global), de modo que cada salida recuerde su propio EQ/sub-graves.
   Future<void> _setIfChanged(String key, String value) async {
     if (_settings.getString(key) == value) return;
-    await _settings.setString(key, value);
+    await _settings.setString(key, value, notify: false);
   }
 
   Future<void> _persistConfig({
@@ -511,16 +540,18 @@ class EqualizerController extends StateNotifier<EqualizerState> {
     final String bands = target.bands
         .map((double gain) => gain.toStringAsFixed(2))
         .join(',');
-    // Cada escritura notifica a todos los widgets que observan `settings`.
+    // Notificar aquí haría que el selector de salida reaplicara `audio-device`
+    // en mpv: el EQ no cambia la salida, así que las escrituras son silentes.
     // Omitir valores idénticos evita reconstrucciones innecesarias al arrastrar.
     await _setIfChanged(AppConstants.keyEqConfig, target.serialize());
     await _setIfChanged(AppConstants.keyEqPreset, targetPreset);
     await _setIfChanged(AppConstants.keyEqCustomBands, bands);
     final String preamp = target.preampDb.toStringAsFixed(4);
     if (_settings.stringOr(AppConstants.keyEqCustomPreamp, '') != preamp) {
-      await _settings.setDouble(
+      await _settings.setString(
         AppConstants.keyEqCustomPreamp,
-        target.preampDb,
+        preamp,
+        notify: false,
       );
     }
   }

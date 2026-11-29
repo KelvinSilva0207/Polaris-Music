@@ -332,7 +332,7 @@ extension ResolvedCompactArtwork on ResolvedCompactStyle {
   bool get isVinyl => tokens.artworkShape == ArtworkShape.circleVinyl;
 
   double artworkRadius(double base) => switch (tokens.artworkShape) {
-    ArtworkShape.circleVinyl => 100000,
+    ArtworkShape.circle || ArtworkShape.circleVinyl => 100000,
     ArtworkShape.card3D => base * 1.6,
     ArtworkShape.vinylWave => base,
     ArtworkShape.squareRounded => base,

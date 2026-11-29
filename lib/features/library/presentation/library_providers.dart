@@ -217,7 +217,8 @@ class ScanController extends StateNotifier<ScanUiState> {
   final LibraryRepository _repository;
   StreamSubscription<ScanProgress>? _subscription;
 
-  Future<void> scan() => _run(_repository.scan);
+  Future<void> scan({bool force = false}) =>
+      _run(() => _repository.scan(force: force));
 
   Future<void> importMetrolist(String? folder) =>
       _run(() => _repository.importMetrolist(folder));

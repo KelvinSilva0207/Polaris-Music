@@ -19,6 +19,18 @@ void main() {
       );
     });
 
+    test('la carátula circular es una opción, no el respaldo', () {
+      expect(ArtworkShape.values, contains(ArtworkShape.circle));
+      expect(ArtworkShape.circle.label, 'Circular');
+      expect(
+        const PolarisTokens(
+          accent: Color(0xFF8B5CF6),
+          artworkShape: ArtworkShape.circle,
+        ).artworkShape,
+        ArtworkShape.circle,
+      );
+    });
+
     test('los tres temas base tienen la combinación esperada', () {
       expect(
         AppThemeConfig.polarisVioletGlass.cardStyle,

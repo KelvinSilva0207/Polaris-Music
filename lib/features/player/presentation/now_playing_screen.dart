@@ -2428,6 +2428,12 @@ class _ArtworkStage extends ConsumerWidget {
             accent: accent,
             radius: config.artworkRadius,
           ),
+          ArtworkShape.circle => _SquareArtwork(
+            path: track.artworkPath,
+            size: artSize,
+            accent: accent,
+            radius: artSize / 2,
+          ),
           ArtworkShape.circleVinyl => _VinylArtwork(
             path: track.artworkPath,
             size: artSize,
@@ -2465,7 +2471,9 @@ class _ArtworkStage extends ConsumerWidget {
           _ArtworkImage(
             path: neighbor.artworkPath,
             size: artSize * 0.72,
-            shape: config.artworkShape == ArtworkShape.circleVinyl
+            shape:
+                config.artworkShape == ArtworkShape.circleVinyl ||
+                    config.artworkShape == ArtworkShape.circle
                 ? BoxShape.circle
                 : BoxShape.rectangle,
             radius: BorderRadius.circular(config.artworkRadius),

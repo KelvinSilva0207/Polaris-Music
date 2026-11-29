@@ -51,6 +51,7 @@ enum SurfaceFinish {
 /// Forma de la carátula en la pantalla de reproducción.
 enum ArtworkShape {
   squareRounded('Cuadrada', 'Esquinas suaves, estilo tarjeta moderna'),
+  circle('Circular', 'Carátula circular sin girar: actívala si te gusta'),
   circleVinyl('Vinilo', 'Círculo perfecto que gira mientras suena la música'),
   vinylWave(
     'Vinilo Wave',

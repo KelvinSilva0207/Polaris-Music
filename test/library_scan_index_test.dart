@@ -2,7 +2,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polaris_music/core/constants/app_constants.dart';
-import 'package:polaris_music/features/library/domain/scan_index.dart';
+import 'package:polaris_music/features/library/domain/scan_index.dart'
+    show FileSignature, ScanIndex, pendingScanPaths;
 
 import 'support/fake_settings_service.dart';
 
@@ -34,6 +35,83 @@ void main() {
       expect(signature, isNotNull);
       expect(signature!.size, greaterThan(0));
       expect(FileSignature.read(missing.path), isNull);
+    });
+
+    test('la firma asíncrona no bloquea y tolera rutas ausentes', () async {
+      final Directory temp = Directory.systemTemp.createTempSync(
+        'polaris-scan-async-',
+      );
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final File file = File('${temp.path}/track.flac')
+        ..writeAsStringSync('contenido');
+
+      final FileSignature? signature = await FileSignature.readAsync(file.path);
+      expect(signature, isNotNull);
+      expect(signature!.size, greaterThan(0));
+      expect(await FileSignature.readAsync('${temp.path}/absent.flac'), isNull);
+    });
+
+    test('aplica muchas huellas en una sola actualización', () {
+      ScanIndex index = ScanIndex(const <String, String>{
+        '/a.mp3': '10@20',
+        '/b.mp3': '30@40',
+      });
+      final ScanIndex original = index;
+
+      index = index.withSignatures(<String, String>{
+        '/a.mp3': '11@20',
+        '/c.mp3': '50@60',
+      });
+
+      expect(index.isUnchanged('/a.mp3', const FileSignature(11, 20)), isTrue);
+      expect(index.isUnchanged('/a.mp3', const FileSignature(10, 20)), isFalse);
+      expect(index.isUnchanged('/c.mp3', const FileSignature(50, 60)), isTrue);
+      expect(index.isUnchanged('/b.mp3', const FileSignature(30, 40)), isTrue);
+      expect(
+        original.isUnchanged('/a.mp3', const FileSignature(10, 20)),
+        isTrue,
+      );
+    });
+
+    test('solo marca pendientes las rutas nuevas o modificadas', () async {
+      const FileSignature unchanged = FileSignature(10, 20);
+      const FileSignature modified = FileSignature(11, 20);
+      final ScanIndex index = ScanIndex(const <String, String>{
+        '/a.mp3': '10@20',
+        '/b.mp3': '30@40',
+        '/unchanged.mp3': '50@60',
+      });
+      final Set<String> known = <String>{'/a.mp3', '/b.mp3', '/unchanged.mp3'};
+
+      final Set<String> pending = await pendingScanPaths(
+        paths: const <String>['/a.mp3', '/b.mp3', '/unchanged.mp3', '/new.mp3'],
+        knownPaths: known,
+        index: index,
+        readSignature: (String path) async {
+          switch (path) {
+            case '/a.mp3':
+              return unchanged;
+            case '/b.mp3':
+              return modified;
+            case '/unchanged.mp3':
+              return const FileSignature(50, 60);
+            default:
+              throw StateError('Las rutas nuevas no necesitan stat');
+          }
+        },
+      );
+
+      expect(pending, <String>{'/b.mp3', '/new.mp3'});
+
+      final Set<String> forced = await pendingScanPaths(
+        paths: const <String>['/a.mp3', '/unchanged.mp3'],
+        knownPaths: known,
+        index: index,
+        force: true,
+        readSignature: (String _) =>
+            throw StateError('El escaneo forzado no consulta el índice'),
+      );
+      expect(forced, <String>{'/a.mp3', '/unchanged.mp3'});
     });
 
     test('codifica, decodifica y poda rutas desaparecidas', () {

@@ -253,21 +253,31 @@ class _CustomizationScreenState extends ConsumerState<CustomizationScreen> {
           ),
           const SizedBox(height: 16),
           _SectionCard(
-            title: 'Forma de la carátula (global)',
+            title: 'Forma de la carátula',
             icon: Icons.album_outlined,
-            child: _OptionGrid(
-              children: ArtworkShape.values
-                  .map(
-                    (ArtworkShape shape) => _OptionTile(
-                      label: shape.label,
-                      description: shape.description,
-                      selected: config.artworkShape == shape,
-                      onTap: () => ref
-                          .read(themeControllerProvider.notifier)
-                          .setArtworkShape(shape),
-                    ),
-                  )
-                  .toList(growable: false),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Rectangular por defecto. Circular solo si la activas aquí.',
+                  style: TextStyle(fontSize: 11, color: context.inkAlpha(0.54)),
+                ),
+                const SizedBox(height: 8),
+                _OptionGrid(
+                  children: ArtworkShape.values
+                      .map(
+                        (ArtworkShape shape) => _OptionTile(
+                          label: shape.label,
+                          description: shape.description,
+                          selected: config.artworkShape == shape,
+                          onTap: () => ref
+                              .read(themeControllerProvider.notifier)
+                              .setArtworkShape(shape),
+                        ),
+                      )
+                      .toList(growable: false),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 16),
@@ -1482,6 +1492,9 @@ class _PreviewArtwork extends StatelessWidget {
     final Widget artwork = switch (config.artworkShape) {
       ArtworkShape.squareRounded => ClipRRect(
         borderRadius: BorderRadius.circular(24),
+        child: _PreviewImage(path: path, accent: accent, size: artSize),
+      ),
+      ArtworkShape.circle => ClipOval(
         child: _PreviewImage(path: path, accent: accent, size: artSize),
       ),
       ArtworkShape.circleVinyl => Consumer(

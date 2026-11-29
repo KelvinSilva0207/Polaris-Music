@@ -250,4 +250,50 @@ void main() {
     engine.degraded.value = false;
     expect(controller.state.dspDegraded, isFalse);
   });
+
+  test('afinar el EQ no notifica cambios que reapliquen la salida', () async {
+    final FakeSettingsService settings = FakeSettingsService();
+    await settings.setBool(AppConstants.keyEqEnabled, true);
+    settings.notifiedKeys.clear();
+    final _RecordingEngine engine = _RecordingEngine();
+    final EqualizerController controller = build(
+      settings: settings,
+      engine: engine,
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+
+    await controller.setBand(0, 4);
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    await controller.setPreamp(2);
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    await controller.setPure(true);
+    await controller.setEnabled(false);
+
+    expect(settings.notifiedKeys, isEmpty);
+  });
+
+  test('los cambios discretos se aplican sin esperar al debounce', () async {
+    final FakeSettingsService settings = FakeSettingsService();
+    await settings.setBool(AppConstants.keyEqEnabled, true);
+    final _RecordingEngine engine = _RecordingEngine();
+    final EqualizerController controller = build(
+      settings: settings,
+      engine: engine,
+    );
+    addTearDown(controller.dispose);
+    await controller.load();
+
+    await controller.setMode(EqMode.parametric);
+    final int written = engine.filters.length;
+    await controller.setParametricFilter(
+      0,
+      controller.state.filters.first.copyWith(enabled: false),
+    );
+    expect(engine.filters, hasLength(written + 1));
+
+    final int afterFilter = engine.filters.length;
+    await controller.setSub(enabled: true);
+    expect(engine.filters, hasLength(afterFilter + 1));
+  });
 }

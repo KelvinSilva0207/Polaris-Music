@@ -207,14 +207,8 @@ class ServiceLocator {
     sl.registerSingleton<PlaylistService>(
       PlaylistService(database, sl<LibraryRepository>()),
     );
-    // Reparación puntual de carátulas borradas por escaneos anteriores; no
-    // lee imágenes y funciona incluso si el escaneo automático está desactivado.
-    // Un fallo aquí nunca debe impedir que la interfaz arranque.
-    try {
-      await sl<LibraryRepository>().scanner.restoreArtworkPaths();
-    } catch (error, stack) {
-      AppLog.w('Bootstrap', 'No se pudieron recuperar carátulas', error, stack);
-    }
+    // La reparación de carátulas se difiere al primer frame de AppShell:
+    // recorrer la biblioteca antes de runApp retrasaba la apertura.
     sl.registerSingleton<MetadataEditorService>(
       MetadataEditorService(sl<LibraryRepository>()),
     );

@@ -168,7 +168,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               ),
               const SizedBox(height: 10),
               // En móvil esta fila no cabe: se desplaza en vez de recortar
-              // botones. El pellizco sobre el contenido también ajusta la escala.
+              // botones. El pellizco sobre las listas ajusta la escala; el
+              // botón con el % es el control ágil para ratón o una mano.
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -212,7 +213,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     const SizedBox(width: 8),
                     PopupMenuButton<double>(
                       tooltip:
-                          'Tamaño de carátulas: ${(artworkScale * 100).round()} %',
+                          'Carátulas ${(artworkScale * 100).round()} % · pellizca para ajustar',
                       icon: Badge(
                         isLabelVisible: artworkScale != 1,
                         label: Text('${(artworkScale * 100).round()}'),
@@ -222,8 +223,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       itemBuilder: (BuildContext context) =>
                           const <PopupMenuEntry<double>>[
                             PopupMenuItem<double>(
-                              value: 0.8,
-                              child: Text('Pequeño · 80 %'),
+                              value: 0.75,
+                              child: Text('Pequeño · 75 %'),
                             ),
                             PopupMenuItem<double>(
                               value: 1,
@@ -236,6 +237,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             PopupMenuItem<double>(
                               value: 1.5,
                               child: Text('Muy grande · 150 %'),
+                            ),
+                            PopupMenuItem<double>(
+                              value: 1.75,
+                              child: Text('Máximo · 175 %'),
                             ),
                           ],
                     ),
@@ -307,13 +312,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             onScaleStart: (_) =>
                 _pinchStartScale = ref.read(libraryArtworkScaleProvider),
             onScaleUpdate: (ScaleUpdateDetails details) {
+              // Sin umbral: cada frame del pellizco mueve la carátula y la
+              // densidad. Solo se descartan valores ya aplicados.
               final double next = (_pinchStartScale * details.scale).clamp(
                 0.75,
                 1.75,
               );
+              final double rounded = (next * 100).roundToDouble() / 100;
               final double current = ref.read(libraryArtworkScaleProvider);
-              if ((next - current).abs() < 0.02) return;
-              ref.read(libraryArtworkScaleProvider.notifier).state = next;
+              if (rounded == current) return;
+              ref.read(libraryArtworkScaleProvider.notifier).state = rounded;
             },
             onScaleEnd: (_) => unawaited(
               ref
@@ -357,7 +365,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final PermissionServiceProxy proxy = PermissionServiceProxy(ref);
     await proxy.requestLibraryAccess();
     if (!mounted) return;
-    await ref.read(scanControllerProvider.notifier).scan();
+    await ref.read(scanControllerProvider.notifier).scan(force: true);
   }
 
   Future<void> _setArtworkScale(double value) async {

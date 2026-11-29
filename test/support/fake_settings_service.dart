@@ -12,12 +12,17 @@ class FakeSettingsService extends SettingsService {
 
   final Map<String, String> _values = <String, String>{};
 
+  /// Claves escritas con notificación; el EQ debe dejarla vacía para no
+  /// reaplicar la salida de audio mientras se afina.
+  final List<String> notifiedKeys = <String>[];
+
   @override
   String? getString(String key) => _values[key];
 
   @override
-  Future<void> setString(String key, String value) async {
+  Future<void> setString(String key, String value, {bool notify = true}) async {
     _values[key] = value;
+    if (notify) notifiedKeys.add(key);
   }
 
   @override

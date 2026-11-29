@@ -47,7 +47,7 @@ class ParametricEqView extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
-              'Máximo de filtros alcanzado (8).',
+              'Máximo: 8 filtros',
               style: TextStyle(fontSize: 12, color: context.inkAlpha(0.38)),
             ),
           ),
@@ -108,14 +108,17 @@ class _FilterCard extends StatelessWidget {
                 color: active ? accent : context.inkAlpha(0.38),
               ),
               const SizedBox(width: 6),
-              Text(
-                'Filtro ${index + 1}',
-                style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: active ? context.onPanel : context.inkAlpha(0.54),
+              Expanded(
+                child: Text(
+                  'F${index + 1} · ${_summary(filter)}',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: active ? context.onPanel : context.inkAlpha(0.54),
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 6),
               DropdownButton<ParametricFilterType>(
                 value: filter.type,
                 dropdownColor: context.tokens.panelOverlay,
@@ -200,6 +203,23 @@ class _FilterCard extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// Resumen compacto con los valores que realmente se envían al DSP.
+  static String _summary(ParametricFilter filter) {
+    final String hz = filter.frequencyHz >= 1000
+        ? '${(filter.frequencyHz / 1000).toStringAsFixed(1)}k'
+        : filter.frequencyHz.toStringAsFixed(0);
+    final bool hasGain = switch (filter.type) {
+      ParametricFilterType.lowpass => false,
+      ParametricFilterType.highpass => false,
+      _ => true,
+    };
+    if (!hasGain) return '$hz Hz';
+    final String gain = filter.gainDb >= 0
+        ? '+${filter.gainDb.toStringAsFixed(1)}'
+        : filter.gainDb.toStringAsFixed(1);
+    return '$hz Hz · $gain dB';
   }
 
   static double _toSlider(double hz) {

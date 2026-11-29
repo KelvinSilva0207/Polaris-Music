@@ -63,7 +63,7 @@ class SubharmonicControl extends StatelessWidget {
             ],
           ),
           Text(
-            'Una octava por debajo de los graves, con limitador.',
+            'Octava ↓ · limitador',
             style: TextStyle(fontSize: 11, color: context.inkAlpha(0.54)),
           ),
           const SizedBox(height: 10),

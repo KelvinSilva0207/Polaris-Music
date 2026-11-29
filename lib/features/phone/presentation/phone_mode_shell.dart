@@ -297,8 +297,9 @@ class _PhoneArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final double size = math.min(MediaQuery.sizeOf(context).width - 92, 230);
-    final bool vinyl = shape == ArtworkShape.circleVinyl;
-    final double radius = vinyl
+    final bool round =
+        shape == ArtworkShape.circleVinyl || shape == ArtworkShape.circle;
+    final double radius = round
         ? size / 2
         : switch (shape) {
             ArtworkShape.card3D => size * 0.22,
@@ -334,8 +335,8 @@ class _PhoneArtwork extends StatelessWidget {
         children: <Widget>[
           Container(
             decoration: BoxDecoration(
-              shape: vinyl ? BoxShape.circle : BoxShape.rectangle,
-              borderRadius: vinyl ? null : BorderRadius.circular(radius),
+              shape: round ? BoxShape.circle : BoxShape.rectangle,
+              borderRadius: round ? null : BorderRadius.circular(radius),
               boxShadow: <BoxShadow>[
                 BoxShadow(
                   color: accent.withValues(alpha: 0.38),
@@ -348,11 +349,11 @@ class _PhoneArtwork extends StatelessWidget {
           RotationTransition(
             turns: rotation,
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(vinyl ? size / 2 : radius),
+              borderRadius: BorderRadius.circular(round ? size / 2 : radius),
               child: artwork,
             ),
           ),
-          if (vinyl)
+          if (shape == ArtworkShape.circleVinyl)
             Container(
               width: size * 0.11,
               height: size * 0.11,

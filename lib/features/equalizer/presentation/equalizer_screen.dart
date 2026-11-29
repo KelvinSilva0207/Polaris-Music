@@ -47,7 +47,8 @@ class EqualizerScreen extends ConsumerWidget {
                   const SizedBox(height: 2),
                   Text(
                     '${state.config.frequencies.length} bandas · '
-                    '${state.mode.label} · sub',
+                    '${state.mode.label} · '
+                    '${state.sub.enabled ? 'sub' : 'sin sub'}',
                     style: TextStyle(color: context.inkAlpha(0.54)),
                   ),
                 ],
@@ -125,13 +126,13 @@ class EqualizerScreen extends ConsumerWidget {
             TextButton.icon(
               onPressed: controller.reset,
               icon: const Icon(Icons.restart_alt_rounded, size: 18),
-              label: const Text('Restablecer a plano'),
+              label: const Text('Restablecer'),
             ),
           ],
         ),
         const SizedBox(height: 18),
         Text(
-          'Mantén pulsado un perfil propio para borrarlo.',
+          'Pulsación larga: borrar perfil propio',
           style: TextStyle(fontSize: 11, color: context.inkAlpha(0.45)),
         ),
       ],
@@ -251,7 +252,7 @@ class _GraphicPanel extends StatelessWidget {
             child: TextButton.icon(
               onPressed: controller.addBand,
               icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('Añadir banda personalizada'),
+              label: const Text('Añadir banda'),
             ),
           ),
           const Divider(height: 16),
@@ -315,7 +316,7 @@ class _DspStatus extends StatelessWidget {
           Expanded(
             child: Text(
               limited
-                  ? 'DSP limitado · ${mode.label} (usa una cadena segura)'
+                  ? 'DSP limitado · cadena segura'
                   : pure
                   ? 'Puro · curva conservada'
                   : enabled
@@ -357,10 +358,9 @@ class _DspNotice extends StatelessWidget {
             color: Color(0xFFF59E0B),
           ),
           const SizedBox(width: 10),
-          Expanded(
-            child: const Text(
-              'Sin DSP en esta plataforma: los ajustes se guardan, pero no '
-              'afectan al audio.',
+          const Expanded(
+            child: Text(
+              'DSP no disponible · ajustes guardados',
               style: TextStyle(fontSize: 12),
             ),
           ),
@@ -642,8 +642,9 @@ class _BandSlider extends StatelessWidget {
     const double min = AppConstants.eqMinGain;
     const double max = AppConstants.eqMaxGain;
     const double step = 1;
+    final double meter = (gain.abs() / max).clamp(0.0, 1.0);
     final String bandLabel = 'Banda $_frequencyLabel';
-    final String hint = 'Doble toque para escribir $_frequencyLabel';
+    const String hint = 'Doble toque: valor exacto';
 
     return SizedBox(
       width: 64,
@@ -722,10 +723,42 @@ class _BandSlider extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           Text(
             _frequencyLabel,
             style: TextStyle(fontSize: 10, color: context.inkAlpha(0.54)),
+          ),
+          const SizedBox(height: 4),
+          // Medidor centrado en 0 dB: refuerzo a la derecha, recorte a la
+          // izquierda. Hace visible de un vistazo qué bandas están activas.
+          SizedBox(
+            width: 52,
+            height: 3,
+            child: Stack(
+              children: <Widget>[
+                Positioned.fill(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: context.inkAlpha(0.08),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                if (meter > 0.01)
+                  Positioned(
+                    left: gain >= 0 ? 26 : 26 - 26 * meter,
+                    width: 26 * meter,
+                    top: 0,
+                    bottom: 0,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: gain >= 0 ? accent : Colors.teal.shade300,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ],
       ),
@@ -744,7 +777,7 @@ class _PreampControl extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: PrecisionSliderRow(
-        label: 'Preamplificador',
+        label: 'Preamp',
         value: value,
         min: AppConstants.eqMinGain,
         max: AppConstants.eqMaxGain,

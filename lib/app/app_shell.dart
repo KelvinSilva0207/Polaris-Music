@@ -13,6 +13,7 @@ import '../core/services/window_service.dart';
 import '../core/theme/compact_style_config.dart';
 import '../core/theme/compact_theme_scope.dart';
 import '../core/theme/theme_tokens.dart';
+import '../core/utils/logger.dart';
 import '../features/dynamic_island/presentation/dynamic_island_overlay.dart';
 import '../features/library/presentation/library_providers.dart';
 import '../features/library/presentation/library_screen.dart';
@@ -88,6 +89,9 @@ class _AppShellState extends ConsumerState<AppShell>
       if (!mounted) return;
       // Reanuda la última canción, posición exacta, cola y playlist activa.
       unawaited(ref.read(playerControllerProvider.notifier).restoreSession());
+      // Ambas tareas tocan la biblioteca: se lanzan tras el primer frame para
+      // que las pistas indexadas aparezcan de inmediato desde Drift.
+      unawaited(_restoreArtworkPaths());
       _maybeScanOnStartup();
     });
   }
@@ -109,6 +113,14 @@ class _AppShellState extends ConsumerState<AppShell>
     super.dispose();
   }
 
+  Future<void> _restoreArtworkPaths() async {
+    try {
+      await ref.read(libraryRepositoryProvider).restoreArtworkPaths();
+    } catch (error, stack) {
+      AppLog.w('Bootstrap', 'No se pudieron recuperar carátulas', error, stack);
+    }
+  }
+
   Future<void> _maybeScanOnStartup() async {
     if (!mounted) return;
     final bool scanOnStartup = ref.read(settingsServiceProvider).scanOnStartup;
@@ -119,7 +131,9 @@ class _AppShellState extends ConsumerState<AppShell>
               .isNotEmpty;
       if (!hasFolders || !mounted) return;
       if (ref.read(scanControllerProvider).running) return;
-      await ref.read(scanControllerProvider.notifier).scan();
+      // Arranque: solo archivos nuevos, modificados o borrados. La reindexación
+      // completa queda reservada al botón “Escanear” del usuario.
+      await ref.read(scanControllerProvider.notifier).scan(force: false);
     } catch (_) {
       // Un fallo del escáner nunca debe bloquear la interfaz.
     }

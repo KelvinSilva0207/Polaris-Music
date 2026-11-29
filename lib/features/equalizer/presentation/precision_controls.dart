@@ -366,8 +366,7 @@ class _PrecisionValueDialogState extends State<_PrecisionValueDialog> {
             ),
             const SizedBox(height: 8),
             Text(
-              'El valor se aplica mientras escribes. Cancelar lo devuelve al '
-              'original.',
+              'Se aplica al escribir · Cancelar restaura',
               style: TextStyle(fontSize: 11, color: context.inkAlpha(0.48)),
             ),
             const SizedBox(height: 14),
@@ -479,7 +478,7 @@ class PrecisionSliderRow extends StatelessWidget {
     final double lower = sliderMin ?? min;
     final double upper = sliderMax ?? max;
     final int steps = divisions ?? ((max - min) / step).round().clamp(1, 1000);
-    final String hint = 'Doble toque en la barra para escribir $label';
+    final String hint = 'Doble toque: valor exacto';
     return Row(
       children: <Widget>[
         Flexible(

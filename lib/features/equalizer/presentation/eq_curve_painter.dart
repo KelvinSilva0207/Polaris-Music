@@ -100,6 +100,18 @@ class EqCurvePainter extends CustomPainter {
         canvas.drawCircle(point, 4.2, markerEdge);
         canvas.drawCircle(point, 2.6, marker);
       }
+    } else if (active && config.mode == EqMode.parametric) {
+      final Paint marker = Paint()..color = accent;
+      final Paint markerEdge = Paint()..color = surfaceColor;
+      for (final ParametricFilter filter in config.filters) {
+        if (!filter.enabled) continue;
+        final Offset point = Offset(
+          FrequencyResponse.xFor(filter.frequencyHz, size.width),
+          yForDb(filter.gainDb, size.height),
+        );
+        canvas.drawCircle(point, 4.2, markerEdge);
+        canvas.drawCircle(point, 2.6, marker);
+      }
     }
   }
 
@@ -151,6 +163,15 @@ class EqCurvePainter extends CustomPainter {
       case EqGridStyle.none:
         break;
     }
+
+    // Línea de 0 dB reforzada: separa refuerzo de recorte de un vistazo.
+    canvas.drawLine(
+      Offset(0, yForDb(0, size.height)),
+      Offset(size.width, yForDb(0, size.height)),
+      Paint()
+        ..color = accent.withValues(alpha: active ? 0.30 : 0.14)
+        ..strokeWidth = 1.4,
+    );
   }
 
   static double yForDb(double db, double height) {

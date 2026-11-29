@@ -49,10 +49,10 @@ class SettingsService {
   double doubleOr(String key, {double fallback = 0}) =>
       double.tryParse(getString(key) ?? '') ?? fallback;
 
-  Future<void> setString(String key, String value) async {
+  Future<void> setString(String key, String value, {bool notify = true}) async {
     await _dao.setValue(key, value);
     _values = <String, String>{..._values, key: value};
-    _notify();
+    if (notify) _notify();
   }
 
   /// Lectura en un scope arbitrario (perfiles de usuario, salidas de audio).
@@ -66,13 +66,15 @@ class SettingsService {
   Future<void> removeScoped(String scope, String key) =>
       _dao.remove(key, scope: scope);
 
-  Future<void> setBool(String key, bool value) =>
-      setString(key, value ? 'true' : 'false');
+  /// [notify] permite persistir ajustes de audio sin disparar a los servicios
+  /// que reaccionan a preferencias (p. ej. reseleccionar la salida de mpv).
+  Future<void> setBool(String key, bool value, {bool notify = true}) =>
+      setString(key, value ? 'true' : 'false', notify: notify);
 
   Future<void> setInt(String key, int value) => setString(key, '$value');
 
-  Future<void> setDouble(String key, double value) =>
-      setString(key, value.toStringAsFixed(4));
+  Future<void> setDouble(String key, double value, {bool notify = true}) =>
+      setString(key, value.toStringAsFixed(4), notify: notify);
 
   Future<void> remove(String key) async {
     await _dao.remove(key);
@@ -112,8 +114,8 @@ class SettingsService {
   /// Modo puro: bypass de la cadena de filtros sin borrar la curva guardada.
   bool get pureAudio => boolOr(AppConstants.keyPureAudio, fallback: false);
 
-  Future<void> setPureAudio(bool value) =>
-      setBool(AppConstants.keyPureAudio, value);
+  Future<void> setPureAudio(bool value, {bool notify = true}) =>
+      setBool(AppConstants.keyPureAudio, value, notify: notify);
 
   bool get gaplessEnabled => boolOr(AppConstants.keyGapless, fallback: true);
 
@@ -239,8 +241,13 @@ class SettingsService {
     }
   }
 
-  Future<void> setScanIndex(Map<String, String> entries) =>
-      setString(AppConstants.keyScanIndex, jsonEncode(entries));
+  /// El índice puede escribirse a mitad de un escaneo largo. No notificar
+  /// evita reconstruir pantallas que no muestran este valor.
+  Future<void> setScanIndex(
+    Map<String, String> entries, {
+    bool notify = true,
+  }) =>
+      setString(AppConstants.keyScanIndex, jsonEncode(entries), notify: notify);
 
   Future<void> markOnboardingDone() =>
       setBool(AppConstants.keyOnboardingDone, true);

@@ -19,17 +19,32 @@ class FileSignature {
   static FileSignature? read(String path) {
     try {
       final FileStat stat = File(path).statSync();
-      // En algunas plataformas `statSync` no lanza para una ruta ausente:
-      // devuelve size -1. No debe convertirse en una firma "válida".
-      if (stat.type == FileSystemEntityType.notFound || stat.size < 0) {
-        return null;
-      }
-      return FileSignature.fromStat(stat);
+      return _validOrNull(stat);
     } on Object {
       // Un archivo inaccesible se envía al isolate: allí se contabiliza como
       // error y no se marca como "sin cambios" en el índice.
       return null;
     }
+  }
+
+  /// Variante asíncrona para recorrer miles de archivos desde el hilo principal
+  /// sin bloquear la UI: `statSync` congela el arranque con bibliotecas grandes.
+  static Future<FileSignature?> readAsync(String path) async {
+    try {
+      final FileStat stat = await File(path).stat();
+      return _validOrNull(stat);
+    } on Object {
+      return null;
+    }
+  }
+
+  static FileSignature? _validOrNull(FileStat stat) {
+    // En algunas plataformas `stat` no lanza para una ruta ausente: devuelve
+    // size -1. No debe convertirse en una firma "válida".
+    if (stat.type == FileSystemEntityType.notFound || stat.size < 0) {
+      return null;
+    }
+    return FileSignature.fromStat(stat);
   }
 
   @override
@@ -77,9 +92,16 @@ class ScanIndex {
   bool isUnchanged(String path, FileSignature signature) =>
       _entries[path] == signature.encoded;
 
-  ScanIndex withSignature(String path, FileSignature signature) {
+  ScanIndex withSignature(String path, FileSignature signature) =>
+      withSignatures(<String, String>{path: signature.encoded});
+
+  /// Aplica muchas huellas de una sola vez. Llamar a [withSignature] por
+  /// archivo copiaba el mapa completo en cada iteración (coste cuadrático en
+  /// bibliotecas grandes).
+  ScanIndex withSignatures(Map<String, String> signatures) {
+    if (signatures.isEmpty) return this;
     final Map<String, String> next = <String, String>{..._entries};
-    next[path] = signature.encoded;
+    next.addAll(signatures);
     return ScanIndex(next);
   }
 
@@ -97,4 +119,32 @@ class ScanIndex {
   Map<String, String> toMap() => Map<String, String>.unmodifiable(_entries);
 
   String encode() => jsonEncode(_entries);
+}
+
+typedef ScanSignatureReader = Future<FileSignature?> Function(String path);
+
+/// Calcula qué archivos necesitan abrirse y releerse.
+///
+/// Las rutas nuevas se procesan siempre; las conocidas solo cuando cambió su
+/// tamaño o su fecha de modificación. Con [force] se ignora el índice: es el
+/// modo de la reindexación explícita del usuario, no del arranque.
+Future<Set<String>> pendingScanPaths({
+  required Iterable<String> paths,
+  required Set<String> knownPaths,
+  required ScanIndex index,
+  bool force = false,
+  ScanSignatureReader readSignature = FileSignature.readAsync,
+}) async {
+  final Set<String> pending = <String>{};
+  for (final String path in paths) {
+    if (force || !knownPaths.contains(path)) {
+      pending.add(path);
+      continue;
+    }
+    final FileSignature? signature = await readSignature(path);
+    if (signature == null || !index.isUnchanged(path, signature)) {
+      pending.add(path);
+    }
+  }
+  return pending;
 }

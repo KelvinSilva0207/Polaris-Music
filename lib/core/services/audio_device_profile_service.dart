@@ -111,7 +111,13 @@ class AudioDeviceProfileService {
 
   /// Activa o desactiva la aplicación automática por salida.
   Future<void> setEnabled(bool value) async {
-    await _settings.setBool(AppConstants.keyPerDeviceProfiles, value);
+    // Este interruptor no cambia la salida: notificar haría que el selector
+    // volviera a aplicar `audio-device` en mpv y se oyera un micro-corte.
+    await _settings.setString(
+      AppConstants.keyPerDeviceProfiles,
+      value.toString(),
+      notify: false,
+    );
     final AudioOutputDevice? device = currentDevice;
     if (device != null) {
       _activeConfig = value ? await loadFor(device) : null;
