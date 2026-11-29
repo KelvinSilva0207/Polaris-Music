@@ -25,7 +25,6 @@ import '../../../core/theme/theme_tokens.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../shared/widgets/audio_progress_bar.dart';
 import 'animated_favorite_button.dart';
-import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/light_motion.dart';
 import '../../../shared/widgets/motion_scope.dart';
 import '../../../shared/widgets/polaris_surface.dart';
@@ -40,6 +39,17 @@ import 'artwork_gestures.dart';
 import 'audio_output_providers.dart';
 import 'audio_output_sheet.dart';
 import 'player_providers.dart';
+
+/// Pista de marcador: alimenta solo la composición visual cuando no hay una
+/// pista activa. Nunca se envía al motor ni se persiste.
+const Track _idleTrack = Track(
+  id: 0,
+  path: '',
+  title: '—',
+  artist: '',
+  album: '',
+  durationMs: 0,
+);
 
 /// Pantalla de reproducción dinámica.
 ///
@@ -92,9 +102,13 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final Track? track = ref.watch(
+    final Track? activeTrack = ref.watch(
       playerControllerProvider.select((PlayerUiState s) => s.track),
     );
+    final bool hasTrack = activeTrack != null;
+    final Track track = activeTrack ?? _idleTrack;
+    // Sin pista no se abre el panel de letras: el marcador no tiene letra.
+    final bool showLyrics = hasTrack && _showLyrics;
     final bool playing = ref.watch(
       playerControllerProvider.select((PlayerUiState s) => s.playing),
     );
@@ -104,7 +118,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     );
 
     final AsyncValue<Color>? paletteAsync = config.usesDynamicPalette
-        ? ref.watch(artworkAccentProvider(track?.artworkPath))
+        ? ref.watch(artworkAccentProvider(activeTrack?.artworkPath))
         : null;
     final Color accent =
         playerStyle.accent ?? paletteAsync?.valueOrNull ?? config.accent;
@@ -119,30 +133,17 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
         ? config
         : config.copyWith(artworkShape: shape);
 
-    if (track == null) {
-      return Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          _DynamicBackdrop(
-            config: effectiveConfig,
-            accent: accent,
-            background: background,
-            backdrop: backdrop,
-          ),
-          const EmptyState(
-            icon: Icons.play_circle_outline_rounded,
-            title: 'Nada en reproducción',
-            message:
-                'Elige una canción de tu biblioteca o pulsa “Reproducir todo” '
-                'en los recomendados para empezar.',
-          ),
-        ],
-      );
-    }
-
     final PlayerController controller = ref.read(
       playerControllerProvider.notifier,
     );
+    // Con el marcador, las acciones de pista quedan inertes: la estructura y
+    // los controles siguen visibles sin lanzar reproducción ni búsquedas.
+    final ValueChanged<double> onSeekFraction = hasTrack
+        ? controller.seekFraction
+        : (_) {};
+    final VoidCallback onPrevious = hasTrack ? controller.previous : () {};
+    final VoidCallback onNext = hasTrack ? controller.next : () {};
+    final VoidCallback onLyrics = hasTrack ? _toggleLyrics : () {};
 
     return Stack(
       fit: StackFit.expand,
@@ -164,10 +165,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     Expanded(
-                      flex: _showLyrics ? 6 : 5,
+                      flex: showLyrics ? 6 : 5,
                       child: Padding(
                         padding: const EdgeInsets.only(bottom: 24),
-                        child: _showLyrics
+                        child: showLyrics
                             ? _PlayerStage(
                                 track: track,
                                 config: effectiveConfig,
@@ -179,10 +180,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                   math.min(constraints.maxWidth * 0.42, 520),
                                   math.max(constraints.maxHeight * 0.72, 280),
                                 ),
-                                onSeekFraction: controller.seekFraction,
-                                onPrevious: controller.previous,
-                                onNext: controller.next,
-                                onLyrics: _toggleLyrics,
+                                onSeekFraction: onSeekFraction,
+                                onPrevious: onPrevious,
+                                onNext: onNext,
+                                onLyrics: onLyrics,
                                 onCloseLyrics: _toggleLyrics,
                                 onMinimize: _minimizePlayer,
                               )
@@ -211,10 +212,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                           220,
                                         ),
                                       ),
-                                      onSeekFraction: controller.seekFraction,
-                                      onPrevious: controller.previous,
-                                      onNext: controller.next,
-                                      onLyrics: _toggleLyrics,
+                                      onSeekFraction: onSeekFraction,
+                                      onPrevious: onPrevious,
+                                      onNext: onNext,
+                                      onLyrics: onLyrics,
                                       onCloseLyrics: _toggleLyrics,
                                       onMinimize: _minimizePlayer,
                                     ),
@@ -223,14 +224,14 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                               ),
                       ),
                     ),
-                    SizedBox(width: _showLyrics ? 18 : 26),
+                    SizedBox(width: showLyrics ? 18 : 26),
                     Expanded(
-                      flex: _showLyrics ? 4 : 5,
+                      flex: showLyrics ? 4 : 5,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
                           Flexible(
-                            flex: _showLyrics ? 10 : 4,
+                            flex: showLyrics ? 10 : 4,
                             fit: FlexFit.tight,
                             child: SingleChildScrollView(
                               padding: const EdgeInsets.only(bottom: 12),
@@ -239,10 +240,12 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                 config: effectiveConfig,
                                 accent: accent,
                                 controller: controller,
+                                onSeekFraction: onSeekFraction,
+                                hasTrack: hasTrack,
                               ),
                             ),
                           ),
-                          if (!_showLyrics)
+                          if (!showLyrics)
                             Expanded(
                               flex: 5,
                               child: _MediaPanel(
@@ -253,8 +256,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                 onTabChanged: (int value) =>
                                     setState(() => _panelTab = value),
                                 height: null,
-                                onOpenLyrics: _toggleLyrics,
-                                lyricsVisible: _showLyrics,
+                                onOpenLyrics: onLyrics,
+                                lyricsVisible: showLyrics,
+                                hasTrack: hasTrack,
                               ),
                             ),
                         ],
@@ -270,7 +274,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                 : 900;
             // En pantallas estrechas la cola vive en una hoja bajo demanda: el
             // reproductor recupera ese alto para carátula y controles.
-            final double stageSize = _showLyrics
+            final double stageSize = showLyrics
                 ? math.max(240, maxHeight * 0.55)
                 : math.min(
                     math.min(constraints.maxWidth - 88, 320),
@@ -283,7 +287,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-                    child: _showLyrics
+                    child: showLyrics
                         ? _PlayerStage(
                             track: track,
                             config: effectiveConfig,
@@ -292,10 +296,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                             showLyrics: true,
                             expanded: true,
                             size: stageSize,
-                            onSeekFraction: controller.seekFraction,
-                            onPrevious: controller.previous,
-                            onNext: controller.next,
-                            onLyrics: _toggleLyrics,
+                            onSeekFraction: onSeekFraction,
+                            onPrevious: onPrevious,
+                            onNext: onNext,
+                            onLyrics: onLyrics,
                             onCloseLyrics: _toggleLyrics,
                             onMinimize: _minimizePlayer,
                           )
@@ -307,10 +311,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                               playing: playing,
                               showLyrics: false,
                               size: stageSize,
-                              onSeekFraction: controller.seekFraction,
-                              onPrevious: controller.previous,
-                              onNext: controller.next,
-                              onLyrics: _toggleLyrics,
+                              onSeekFraction: onSeekFraction,
+                              onPrevious: onPrevious,
+                              onNext: onNext,
+                              onLyrics: onLyrics,
                               onCloseLyrics: _toggleLyrics,
                               onMinimize: _minimizePlayer,
                             ),
@@ -334,6 +338,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                           config: effectiveConfig,
                           accent: accent,
                           controller: controller,
+                          onSeekFraction: onSeekFraction,
+                          hasTrack: hasTrack,
                           onOpenQueue: () => _openQueueSheet(accent),
                         ),
                       ),
@@ -360,6 +366,8 @@ class _PlayerColumn extends ConsumerWidget {
     required this.config,
     required this.accent,
     required this.controller,
+    required this.onSeekFraction,
+    required this.hasTrack,
     this.onOpenQueue,
   });
 
@@ -367,6 +375,8 @@ class _PlayerColumn extends ConsumerWidget {
   final AppThemeConfig config;
   final Color accent;
   final PlayerController controller;
+  final ValueChanged<double> onSeekFraction;
+  final bool hasTrack;
 
   /// Solo se entrega en pantallas estrechas, donde la cola no tiene panel fijo.
   final VoidCallback? onOpenQueue;
@@ -384,14 +394,11 @@ class _PlayerColumn extends ConsumerWidget {
     final bool playing = ref.watch(
       playerControllerProvider.select((PlayerUiState s) => s.playing),
     );
-    final AppSection selectedSection = ref.watch(appSectionProvider);
-
-    // El ⋮ ya no flota en el shell: vive en la cabecera, debajo del corazón.
-    final Widget moreControls = _QuickActions(
+    // El ⋮ ya no flota en el shell: vive en la cabecera, debajo del corazón,
+    // y solo agrupa la navegación entre secciones.
+    final Widget moreControls = _SectionMenu(
       key: const ValueKey<String>('player-more'),
       accent: accent,
-      playing: playing,
-      selectedSection: selectedSection,
       onNavigate: (AppSection section) =>
           ref.read(appSectionProvider.notifier).state = section,
     );
@@ -399,24 +406,35 @@ class _PlayerColumn extends ConsumerWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        _TrackHeader(track: track, accent: accent, moreControls: moreControls),
+        _TrackHeader(
+          track: track,
+          accent: accent,
+          moreControls: moreControls,
+          hasTrack: hasTrack,
+        ),
         const SizedBox(height: 14),
         _ProgressSection(
           config: config,
           accent: config.usesDynamicPalette ? accent : config.progressColor,
-          onSeekFraction: controller.seekFraction,
+          onSeekFraction: onSeekFraction,
         ),
         const SizedBox(height: 8),
-        _TransportControls(controller: controller, accent: accent),
-        const SizedBox(height: 10),
+        _TransportControls(
+          controller: controller,
+          accent: accent,
+          hasTrack: hasTrack,
+        ),
+        const SizedBox(height: 6),
+        _PlayerTools(
+          accent: accent,
+          playing: playing,
+          onOpenQueue: onOpenQueue,
+        ),
+        const SizedBox(height: 6),
         _VolumeRow(
           controller: controller,
           accent: config.usesDynamicPalette ? accent : config.volumeColor,
         ),
-        if (onOpenQueue != null) ...<Widget>[
-          const SizedBox(height: 8),
-          _QueueButton(accent: accent, onPressed: onOpenQueue!),
-        ],
         if (sleepActive) _SleepBadge(controller: controller),
         if (error != null)
           Padding(
@@ -452,52 +470,6 @@ class _PlayerColumn extends ConsumerWidget {
             ),
           ),
       ],
-    );
-  }
-}
-
-/// Acceso explícito a la cola en pantallas donde no hay panel fijo.
-class _QueueButton extends ConsumerWidget {
-  const _QueueButton({required this.accent, required this.onPressed});
-
-  final Color accent;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final int count = ref.watch(
-      playerControllerProvider.select(
-        (PlayerUiState s) => s.playback.activeQueue.length,
-      ),
-    );
-    return Semantics(
-      button: true,
-      label: 'Cola / Lista de reproducción, $count pistas',
-      child: SizedBox(
-        width: double.infinity,
-        child: Tooltip(
-          message: 'Cola ($count)',
-          child: TextButton.icon(
-            onPressed: onPressed,
-            icon: Icon(Icons.queue_music_rounded, size: 20, color: accent),
-            label: Text(
-              'Cola / Lista de reproducción ($count)',
-              style: TextStyle(
-                color: context.onPanel,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            style: TextButton.styleFrom(
-              alignment: Alignment.centerLeft,
-              foregroundColor: context.onPanel,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              minimumSize: const Size(0, 40),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -609,10 +581,12 @@ class _TrackHeader extends ConsumerWidget {
     required this.track,
     required this.accent,
     required this.moreControls,
+    required this.hasTrack,
   });
 
   final Track track;
   final Color accent;
+  final bool hasTrack;
 
   /// Menú ⋮ del reproductor, colocado justo debajo del corazón.
   final Widget moreControls;
@@ -646,17 +620,21 @@ class _TrackHeader extends ConsumerWidget {
                   track.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.w800),
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color: hasTrack ? null : context.inkAlpha(0.45),
+                  ),
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  track.artist,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(color: context.inkAlpha(0.70)),
-                ),
+                if (track.artist.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 3),
+                  Text(
+                    track.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(color: context.inkAlpha(0.70)),
+                  ),
+                ],
                 if (track.album.isNotEmpty && track.album != 'Desconocido')
                   Text(
                     track.album,
@@ -665,8 +643,10 @@ class _TrackHeader extends ConsumerWidget {
                     style: Theme.of(context).textTheme.bodySmall
                         ?.copyWith(color: context.inkAlpha(0.38)),
                   ),
-                const SizedBox(height: 7),
-                _TrackOriginBadge(track: track, accent: accent),
+                if (hasTrack) ...<Widget>[
+                  const SizedBox(height: 7),
+                  _TrackOriginBadge(track: track, accent: accent),
+                ],
               ],
             ),
           ),
@@ -684,15 +664,17 @@ class _TrackHeader extends ConsumerWidget {
                   Container(
                     margin: const EdgeInsets.only(left: 4),
                     child: IconButton(
-                      onPressed: () => TrackPropertiesModal.show(
-                        context: context,
-                        track: track,
-                        accent: accent,
-                        // Lectura única al abrir el diálogo.
-                        technicalInfo: ref
-                            .read(audioEngineProvider)
-                            .readTechnicalInfo(),
-                      ),
+                      onPressed: hasTrack
+                          ? () => TrackPropertiesModal.show(
+                              context: context,
+                              track: track,
+                              accent: accent,
+                              // Lectura única al abrir el diálogo.
+                              technicalInfo: ref
+                                  .read(audioEngineProvider)
+                                  .readTechnicalInfo(),
+                            )
+                          : null,
                       iconSize: 20,
                       tooltip: 'Propiedades de la pista',
                       icon: Container(
@@ -719,16 +701,20 @@ class _TrackHeader extends ConsumerWidget {
                   AnimatedFavoriteButton(
                     key: ValueKey<int>(track.id),
                     isFavorite: track.isFavorite,
-                    enabled: track.isPersisted,
+                    enabled: hasTrack && track.isPersisted,
                     accent: accent,
-                    tooltip: !track.isPersisted
+                    tooltip: !hasTrack
+                        ? 'Favorito'
+                        : !track.isPersisted
                         ? 'Descarga la pista para guardarla'
                         : track.isFavorite
                         ? 'Quitar de favoritos'
                         : 'Añadir a favoritos',
-                    onPressed: () => ref
-                        .read(playerControllerProvider.notifier)
-                        .setFavorite(!track.isFavorite),
+                    onPressed: hasTrack
+                        ? () => ref
+                              .read(playerControllerProvider.notifier)
+                              .setFavorite(!track.isFavorite)
+                        : null,
                   ),
                 ],
               ),
@@ -1051,10 +1037,15 @@ class _WaveformPainter extends CustomPainter {
 }
 
 class _TransportControls extends ConsumerWidget {
-  const _TransportControls({required this.controller, required this.accent});
+  const _TransportControls({
+    required this.controller,
+    required this.accent,
+    required this.hasTrack,
+  });
 
   final PlayerController controller;
   final Color accent;
+  final bool hasTrack;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1085,6 +1076,7 @@ class _TransportControls extends ConsumerWidget {
           icon: Icons.shuffle_rounded,
           color: shuffle ? accent : context.inkAlpha(0.54),
           echoColor: accent,
+          enabled: hasTrack,
         ),
         TactileIconButton(
           tooltip: 'Anterior',
@@ -1093,12 +1085,14 @@ class _TransportControls extends ConsumerWidget {
           haptic: true,
           onPressed: controller.previous,
           icon: Icons.skip_previous_rounded,
+          enabled: hasTrack,
         ),
         _PlayPauseButton(
           playing: playing,
           buffering: buffering,
           accent: accent,
           onPressed: controller.togglePlay,
+          enabled: hasTrack,
         ),
         TactileIconButton(
           tooltip: 'Siguiente',
@@ -1107,6 +1101,7 @@ class _TransportControls extends ConsumerWidget {
           haptic: true,
           onPressed: controller.next,
           icon: Icons.skip_next_rounded,
+          enabled: hasTrack,
         ),
         TactileIconButton(
           tooltip: _repeatLabel(repeat),
@@ -1116,6 +1111,7 @@ class _TransportControls extends ConsumerWidget {
               : Icons.repeat_rounded,
           color: repeat == RepeatMode.off ? context.inkAlpha(0.54) : accent,
           echoColor: accent,
+          enabled: hasTrack,
         ),
       ],
     );
@@ -1134,12 +1130,14 @@ class _PlayPauseButton extends StatefulWidget {
     required this.buffering,
     required this.accent,
     required this.onPressed,
+    this.enabled = true,
   });
 
   final bool playing;
   final bool buffering;
   final Color accent;
   final VoidCallback onPressed;
+  final bool enabled;
 
   @override
   State<_PlayPauseButton> createState() => _PlayPauseButtonState();
@@ -1156,6 +1154,7 @@ class _PlayPauseButtonState extends State<_PlayPauseButton> {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
+      enabled: widget.enabled,
       label: widget.playing ? 'Pausar' : 'Reproducir',
       child: MotionScale(
         scale: _pressed ? 1 - (0.03 + 0.07 * context.motion.intensity) : 1,
@@ -1165,92 +1164,97 @@ class _PlayPauseButtonState extends State<_PlayPauseButton> {
           onTapDown: (_) => _setPressed(true),
           onTapUp: (_) => _setPressed(false),
           onTapCancel: () => _setPressed(false),
-          onTap: () {
-            unawaited(HapticFeedback.lightImpact());
-            widget.onPressed();
-          },
+          onTap: widget.enabled
+              ? () {
+                  unawaited(HapticFeedback.lightImpact());
+                  widget.onPressed();
+                }
+              : null,
           // La sombra ya no se interpola: un halo con Opacity y la escala del
           // botón bastan para la respuesta táctil sin repintar el blur.
-          child: Stack(
-            alignment: Alignment.center,
-            children: <Widget>[
-              IgnorePointer(
-                child: MotionFade(
-                  opacity: _pressed ? 0.55 : 1,
-                  category: MotionCategory.gestures,
-                  duration: const Duration(milliseconds: 240),
-                  child: Container(
-                    width: 78,
-                    height: 78,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: widget.accent.withValues(alpha: 0.20),
+          child: Opacity(
+            opacity: widget.enabled ? 1 : 0.45,
+            child: Stack(
+              alignment: Alignment.center,
+              children: <Widget>[
+                IgnorePointer(
+                  child: MotionFade(
+                    opacity: _pressed ? 0.55 : 1,
+                    category: MotionCategory.gestures,
+                    duration: const Duration(milliseconds: 240),
+                    child: Container(
+                      width: 78,
+                      height: 78,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: widget.accent.withValues(alpha: 0.20),
+                      ),
                     ),
                   ),
                 ),
-              ),
-              Container(
-                width: 68,
-                height: 68,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: <Color>[
-                      Color.lerp(widget.accent, context.ink, 0.22) ??
-                          widget.accent,
-                      widget.accent,
+                Container(
+                  width: 68,
+                  height: 68,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: <Color>[
+                        Color.lerp(widget.accent, context.ink, 0.22) ??
+                            widget.accent,
+                        widget.accent,
+                      ],
+                    ),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: widget.accent.withValues(alpha: 0.40),
+                        blurRadius: 22,
+                        spreadRadius: 2,
+                        offset: const Offset(0, 6),
+                      ),
                     ],
                   ),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: widget.accent.withValues(alpha: 0.40),
-                      blurRadius: 22,
-                      spreadRadius: 2,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: Center(
-                  child: AnimatedSwitcher(
-                    duration: context.motion.duration(
-                      const Duration(milliseconds: 200),
-                    ),
-                    transitionBuilder:
-                        (Widget child, Animation<double> animation) =>
-                            ScaleTransition(
-                              scale: Tween<double>(
-                                begin: 0.6,
-                                end: 1,
-                              ).animate(animation),
-                              child: FadeTransition(
-                                opacity: animation,
-                                child: child,
+                  child: Center(
+                    child: AnimatedSwitcher(
+                      duration: context.motion.duration(
+                        const Duration(milliseconds: 200),
+                      ),
+                      transitionBuilder:
+                          (Widget child, Animation<double> animation) =>
+                              ScaleTransition(
+                                scale: Tween<double>(
+                                  begin: 0.6,
+                                  end: 1,
+                                ).animate(animation),
+                                child: FadeTransition(
+                                  opacity: animation,
+                                  child: child,
+                                ),
                               ),
-                            ),
-                    child: widget.buffering
-                        ? SizedBox(
-                            key: ValueKey<String>('buffering'),
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.4,
+                      child: widget.buffering
+                          ? SizedBox(
+                              key: ValueKey<String>('buffering'),
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.4,
+                                color: ColorMath.onColor(widget.accent),
+                              ),
+                            )
+                          : Icon(
+                              widget.playing
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              key: ValueKey<bool>(widget.playing),
+                              size: 38,
                               color: ColorMath.onColor(widget.accent),
                             ),
-                          )
-                        : Icon(
-                            widget.playing
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            key: ValueKey<bool>(widget.playing),
-                            size: 38,
-                            color: ColorMath.onColor(widget.accent),
-                          ),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1616,29 +1620,26 @@ class _SleepBadge extends ConsumerWidget {
   }
 }
 
-/// Acceso rápido al ecualizador junto a los controles.
-/// Las letras se abren desde la pestaña del panel inferior para no duplicar
-/// el mismo botón dos veces en la pantalla. Las barras solo se mueven mientras
+/// Fila de herramientas del reproductor: cola, ecualizador, salida y modo
+/// puro. Todas comparten tamaño, color y separación para que no parezcan
+/// botones sueltos. Las barras del ecualizador solo se mueven mientras
 /// reproduce y el perfil de movimiento lo permite.
-class _QuickActions extends ConsumerStatefulWidget {
-  const _QuickActions({
-    super.key,
+class _PlayerTools extends ConsumerStatefulWidget {
+  const _PlayerTools({
     required this.accent,
     required this.playing,
-    required this.onNavigate,
-    this.selectedSection = AppSection.player,
+    required this.onOpenQueue,
   });
 
   final Color accent;
   final bool playing;
-  final ValueChanged<AppSection> onNavigate;
-  final AppSection selectedSection;
+  final VoidCallback? onOpenQueue;
 
   @override
-  ConsumerState<_QuickActions> createState() => _QuickActionsState();
+  ConsumerState<_PlayerTools> createState() => _PlayerToolsState();
 }
 
-class _QuickActionsState extends ConsumerState<_QuickActions>
+class _PlayerToolsState extends ConsumerState<_PlayerTools>
     with SingleTickerProviderStateMixin {
   late final AnimationController _bars = AnimationController(
     vsync: this,
@@ -1664,7 +1665,7 @@ class _QuickActionsState extends ConsumerState<_QuickActions>
   }
 
   @override
-  void didUpdateWidget(covariant _QuickActions oldWidget) {
+  void didUpdateWidget(covariant _PlayerTools oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.playing != widget.playing) _sync();
   }
@@ -1684,37 +1685,113 @@ class _QuickActionsState extends ConsumerState<_QuickActions>
     super.dispose();
   }
 
+  Widget _tool({
+    required String tooltip,
+    required Widget icon,
+    required VoidCallback onPressed,
+    Color? color,
+  }) {
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      color: color ?? context.inkAlpha(0.68),
+      icon: SizedBox(width: 20, height: 20, child: icon),
+      style: IconButton.styleFrom(
+        minimumSize: const Size(40, 40),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final Color accent = widget.accent;
-    final DesignLanguage language = context.tokens.designLanguage;
+    final int count = ref.watch(
+      playerControllerProvider.select(
+        (PlayerUiState s) => s.playback.activeQueue.length,
+      ),
+    );
     final bool pure = ref.watch(
       equalizerControllerProvider.select((s) => s.pure),
     );
     final output = ref.watch(
       audioOutputSelectionProvider.select((s) => s.state),
     );
-    final Widget equalizerIcon = SizedBox(
-      width: 20,
-      height: 20,
-      child: AnimatedBuilder(
-        animation: _bars,
-        child: Icon(Icons.graphic_eq_rounded, size: 20),
-        builder: (BuildContext context, Widget? child) {
-          if (!_bars.isAnimating) return child ?? const SizedBox.shrink();
-          return CustomPaint(
-            painter: _EqualizerBarsPainter(
-              phase: _bars.value,
-              color: accent,
-              intensity: _intensity,
-            ),
-          );
-        },
-      ),
+    final Widget equalizerIcon = AnimatedBuilder(
+      animation: _bars,
+      child: const Icon(Icons.graphic_eq_rounded, size: 20),
+      builder: (BuildContext context, Widget? child) {
+        if (!_bars.isAnimating) return child ?? const SizedBox.shrink();
+        return CustomPaint(
+          painter: _EqualizerBarsPainter(
+            phase: _bars.value,
+            color: accent,
+            intensity: _intensity,
+          ),
+        );
+      },
     );
 
-    // El ⋮ sustituye al botón flotante del shell: reúne los controles
-    // secundarios y la navegación a las otras tres secciones.
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 10,
+      runSpacing: 2,
+      children: <Widget>[
+        if (widget.onOpenQueue != null)
+          _tool(
+            tooltip: 'Cola ($count)',
+            icon: const Icon(Icons.queue_music_rounded, size: 20),
+            onPressed: widget.onOpenQueue!,
+          ),
+        _tool(
+          tooltip: 'Ecualizador',
+          icon: equalizerIcon,
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (BuildContext context) => Scaffold(
+                appBar: AppBar(title: const Text('Ecualizador')),
+                body: const EqualizerScreen(),
+              ),
+            ),
+          ),
+        ),
+        _tool(
+          tooltip: 'Salida de audio: ${output.selected.label}',
+          icon: const Icon(Icons.speaker_outlined, size: 20),
+          onPressed: () => unawaited(AudioOutputSheet.show(context)),
+        ),
+        _tool(
+          tooltip: pure ? 'Puro activo' : 'Modo puro',
+          icon: Icon(
+            pure ? Icons.filter_alt_off : Icons.filter_alt_outlined,
+            size: 20,
+          ),
+          color: pure ? accent : null,
+          onPressed: () =>
+              ref.read(equalizerControllerProvider.notifier).togglePure(),
+        ),
+      ],
+    );
+  }
+}
+
+/// Menú ⋮ de la cabecera: solo navegación entre secciones. Los controles de
+/// audio ya viven como iconos en la fila de herramientas del reproductor.
+class _SectionMenu extends ConsumerWidget {
+  const _SectionMenu({
+    super.key,
+    required this.accent,
+    required this.onNavigate,
+  });
+
+  final Color accent;
+  final ValueChanged<AppSection> onNavigate;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final AppSection selected = ref.watch(appSectionProvider);
+    final DesignLanguage language = context.tokens.designLanguage;
+
     return PopupMenuButton<String>(
       tooltip: 'Más controles del reproductor',
       color: context.tokens.panelOverlay,
@@ -1729,84 +1806,38 @@ class _QuickActionsState extends ConsumerState<_QuickActions>
         color: context.inkAlpha(0.62),
       ),
       onSelected: (String action) {
-        if (action.startsWith('section:')) {
-          final String name = action.substring('section:'.length);
-          widget.onNavigate(
-            AppSection.values.firstWhere(
-              (AppSection section) => section.name == name,
-            ),
-          );
-          return;
-        }
-        switch (action) {
-          case 'output':
-            unawaited(AudioOutputSheet.show(context));
-          case 'eq':
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (BuildContext context) => Scaffold(
-                  appBar: AppBar(title: const Text('Ecualizador')),
-                  body: const EqualizerScreen(),
-                ),
-              ),
-            );
-          case 'pure':
-            ref.read(equalizerControllerProvider.notifier).togglePure();
-        }
+        final String name = action.substring('section:'.length);
+        onNavigate(
+          AppSection.values.firstWhere(
+            (AppSection section) => section.name == name,
+          ),
+        );
       },
       itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-        _quickAction(
-          value: 'output',
-          icon: const Icon(Icons.speaker_outlined, size: 20),
-          label: 'Salida',
-          subtitle: 'Salida actual: ${output.selected.label}',
-          accent: accent,
-        ),
-        _quickAction(
-          value: 'eq',
-          icon: equalizerIcon,
-          label: 'Ecualizador',
-          subtitle: 'Curva, sub-armónico y limitador',
-          accent: accent,
-        ),
-        _quickAction(
-          value: 'pure',
-          icon: Icon(
-            pure ? Icons.filter_alt_off : Icons.filter_alt_outlined,
-            size: 20,
-          ),
-          label: pure ? 'Puro activo' : 'Modo puro',
-          subtitle: pure
-              ? 'Bypass activo: sin filtros.'
-              : 'Sin filtros; tu curva se conserva.',
-          accent: accent,
-          selected: pure,
-        ),
-        const PopupMenuDivider(),
         ...AppSection.values.map(
-          (AppSection section) => _quickAction(
+          (AppSection section) => _sectionItem(
+            context: context,
             value: 'section:${section.name}',
             icon: Icon(
-              section == widget.selectedSection
-                  ? section.activeIcon
-                  : section.icon,
+              section == selected ? section.activeIcon : section.icon,
               size: 20,
             ),
             label: language.uppercaseLabels
                 ? section.label.toUpperCase()
                 : section.label,
-            subtitle: section == widget.selectedSection
+            subtitle: section == selected
                 ? 'Sección actual'
                 : 'Ir a ${section.label}',
             accent: accent,
-            selected: section == widget.selectedSection,
+            selected: section == selected,
           ),
         ),
       ],
     );
   }
 
-  PopupMenuItem<String> _quickAction({
+  PopupMenuItem<String> _sectionItem({
+    required BuildContext context,
     required String value,
     required Widget icon,
     required String label,
@@ -1902,6 +1933,7 @@ class _MediaPanel extends ConsumerWidget {
     required this.height,
     required this.onOpenLyrics,
     required this.lyricsVisible,
+    required this.hasTrack,
   });
 
   final Track track;
@@ -1914,6 +1946,7 @@ class _MediaPanel extends ConsumerWidget {
   final double? height;
   final VoidCallback onOpenLyrics;
   final bool lyricsVisible;
+  final bool hasTrack;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1962,10 +1995,12 @@ class _MediaPanel extends ConsumerWidget {
       idleForeground: idleInk,
       selectedBackground: segmentActive,
       idleBackground: segmentIdle,
-      onPressed: () {
-        if (!lyricsVisible) onOpenLyrics();
-        onTabChanged(0);
-      },
+      onPressed: hasTrack
+          ? () {
+              if (!lyricsVisible) onOpenLyrics();
+              onTabChanged(0);
+            }
+          : null,
     );
 
     final Widget panel = PolarisSurface(
@@ -2033,7 +2068,7 @@ class _PanelIconButton extends StatelessWidget {
   final Color idleForeground;
   final Color selectedBackground;
   final Color idleBackground;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {

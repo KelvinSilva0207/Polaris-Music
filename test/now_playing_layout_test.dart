@@ -157,17 +157,21 @@ final Track _track = Track(
   isFavorite: true,
 );
 
-Future<void> _pumpPlayer(WidgetTester tester) async {
+Future<void> _pumpPlayer(
+  WidgetTester tester, {
+  PlaybackSnapshot? snapshot,
+}) async {
   final FakeSettingsService settings = FakeSettingsService();
   final _SnapshotEngine engine = _SnapshotEngine(
-    PlaybackSnapshot(
-      currentTrack: _track,
-      queue: <Track>[_track],
-      index: 0,
-      playing: false,
-      position: const Duration(seconds: 12),
-      duration: const Duration(seconds: 60),
-    ),
+    snapshot ??
+        PlaybackSnapshot(
+          currentTrack: _track,
+          queue: <Track>[_track],
+          index: 0,
+          playing: false,
+          position: const Duration(seconds: 12),
+          duration: const Duration(seconds: 60),
+        ),
   );
   final PlayerController player = PlayerController(
     engine: engine,
@@ -243,6 +247,26 @@ void main() {
     expect(navClearanceFor(AppSection.settings, 0), 84);
   });
 
+  testWidgets(
+    'sin pista se ve el reproductor y sus controles, sin estado vacío',
+    (WidgetTester tester) async {
+      await _pumpPlayer(tester, snapshot: const PlaybackSnapshot());
+
+      expect(find.text('Nada en reproducción'), findsNothing);
+      expect(find.text('—'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('player-controls-surface')),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+      expect(find.byTooltip('Anterior'), findsOneWidget);
+      expect(find.byTooltip('Siguiente'), findsOneWidget);
+      expect(find.byTooltip('Cola (0)'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('⋮ queda bajo el corazón y la cola dentro del panel', (
     WidgetTester tester,
   ) async {
@@ -272,6 +296,10 @@ void main() {
       findsOneWidget,
       reason: 'la cola no debe quedar como botón suelto',
     );
+    expect(find.textContaining('Cola / Lista de reproducción'), findsNothing);
+    expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.speaker_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.filter_alt_outlined), findsOneWidget);
 
     expect(tester.takeException(), isNull);
   });
@@ -287,6 +315,9 @@ void main() {
     expect(find.text('Biblioteca'), findsOneWidget);
     expect(find.text('Online'), findsOneWidget);
     expect(find.text('Ajustes'), findsOneWidget);
+    expect(find.text('Ecualizador'), findsNothing);
+    expect(find.text('Salida'), findsNothing);
+    expect(find.text('Modo puro'), findsNothing);
 
     await tester.tap(find.text('Biblioteca'));
     await tester.pumpAndSettle();
