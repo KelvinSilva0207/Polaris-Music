@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/app_navigation.dart';
 import '../../../core/models/track.dart';
 import '../../../core/providers/compact_style_provider.dart';
 import '../../../core/theme/compact_style_config.dart';
@@ -269,6 +270,7 @@ class MiniPlayerBar extends ConsumerWidget {
                   ),
                 ),
                 TextButton(onPressed: onOpen, child: const Text('Abrir')),
+                const NavigationOverflowMenu(),
               ],
             ),
           ),
@@ -379,6 +381,7 @@ class MiniPlayerBar extends ConsumerWidget {
                                 size: 21,
                               ),
                             ),
+                            const NavigationOverflowMenu(),
                           ],
                         ),
                       ],

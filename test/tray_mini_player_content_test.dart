@@ -198,4 +198,25 @@ void main() {
     expect(find.text('Sin reproducción activa'), findsOneWidget);
     expect(find.text('Abrir'), findsOneWidget);
   });
+
+  testWidgets('el ⋮ de navegación vive dentro de la barra inferior', (
+    WidgetTester tester,
+  ) async {
+    await _pumpMini(tester, playing, tray: false);
+
+    final Finder nav = find.byTooltip('Navegación');
+    expect(nav, findsOneWidget);
+    expect(
+      find.ancestor(of: nav, matching: find.byType(MiniPlayerBar)),
+      findsOneWidget,
+      reason: 'el ⋮ no debe quedar flotando sobre la Biblioteca',
+    );
+
+    await tester.tap(nav);
+    // La onda del mini es un ticker perpetuo: pumpAndSettle no terminaría.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Biblioteca'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

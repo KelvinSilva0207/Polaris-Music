@@ -10,7 +10,6 @@ import '../core/providers/app_providers.dart';
 import '../core/providers/compact_style_provider.dart';
 import '../core/providers/update_prompt_provider.dart';
 import '../core/services/window_service.dart';
-import '../core/theme/app_theme_config.dart';
 import '../core/theme/compact_style_config.dart';
 import '../core/theme/compact_theme_scope.dart';
 import '../core/theme/theme_tokens.dart';
@@ -377,115 +376,12 @@ class _AppShellState extends ConsumerState<AppShell>
                     ),
                   ),
                 ),
-                // En el reproductor el ⋮ vive dentro del panel de controles,
-                // justo debajo del corazón. Aquí solo duplicaría el menú.
-                if (section != AppSection.player) const _NavOverflowMenu(),
+                // El ⋮ de navegación ya no flota aquí: vive dentro de la
+                // barra inferior, junto a la cola y los controles del mini.
                 if (Platform.isWindows) const _SidePeekTab(),
               ],
             );
           },
-        ),
-      ),
-    );
-  }
-}
-
-/// Menú compacto de navegación: sustituye a la barra flotante por un único
-/// botón de tres puntos. Todas las secciones siguen accesibles, pero solo se
-/// muestra el icono hasta que se abre el desplegable.
-class _NavOverflowMenu extends ConsumerWidget {
-  const _NavOverflowMenu();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final AppSection selected = ref.watch(appSectionProvider);
-    final DesignLanguage language = context.tokens.designLanguage;
-
-    return SafeArea(
-      top: false,
-      bottom: Platform.isAndroid,
-      left: false,
-      right: false,
-      child: Align(
-        alignment: Alignment.bottomRight,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(0, 0, 14, 12),
-          child: PopupMenuButton<AppSection>(
-            tooltip: 'Navegación',
-            color: context.tokens.panelOverlay,
-            surfaceTintColor: Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(language.navRadius),
-              side: language.borderWidth == 0
-                  ? BorderSide.none
-                  : BorderSide(
-                      color: context.tokens.panelBorder,
-                      width: language.borderWidth,
-                    ),
-            ),
-            offset: const Offset(0, -224),
-            icon: Container(
-              width: 46,
-              height: 46,
-              decoration: BoxDecoration(
-                color: context.tokens.panelOverlay,
-                borderRadius: BorderRadius.circular(language.navRadius),
-                border: language.borderWidth == 0
-                    ? null
-                    : Border.all(
-                        color: context.tokens.panelBorder,
-                        width: language.borderWidth,
-                      ),
-                boxShadow: language.glowEdge
-                    ? <BoxShadow>[
-                        BoxShadow(
-                          color: context.accent.withValues(alpha: 0.22),
-                          blurRadius: 16,
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Icon(
-                Icons.more_vert_rounded,
-                size: 22,
-                color: context.ink,
-              ),
-            ),
-            onSelected: (AppSection section) =>
-                ref.read(appSectionProvider.notifier).state = section,
-            itemBuilder: (BuildContext context) => AppSection.values
-                .map(
-                  (AppSection section) => PopupMenuItem<AppSection>(
-                    value: section,
-                    child: Row(
-                      children: <Widget>[
-                        Icon(
-                          section == selected
-                              ? section.activeIcon
-                              : section.icon,
-                          size: 20,
-                          color: section == selected
-                              ? context.accent
-                              : context.inkAlpha(0.70),
-                        ),
-                        const SizedBox(width: 12),
-                        Text(
-                          language.uppercaseLabels
-                              ? section.label.toUpperCase()
-                              : section.label,
-                          style: TextStyle(
-                            fontWeight: section == selected
-                                ? FontWeight.w800
-                                : FontWeight.w500,
-                            color: context.onSurface,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-                .toList(),
-          ),
         ),
       ),
     );
