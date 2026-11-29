@@ -53,7 +53,16 @@ class MetadataText {
     _cp1252Reverse.keys,
   );
 
-  static const List<String> _markers = <String>['Ã', 'Â', 'â€', 'ðŸ', 'ï¿½'];
+  // `â‚¬` es la forma típica del euro cuando UTF-8 se leyó como CP1252: el
+  // segundo byte (0x82) se convierte en ‚ y no en €, así que `â€` no lo detecta.
+  static const List<String> _markers = <String>[
+    'Ã',
+    'Â',
+    'â€',
+    'â‚',
+    'ðŸ',
+    'ï¿½',
+  ];
 
   /// Puntos de código que indican que la etiqueta ya llegó rota.
   static const Set<int> _replacementCodePoints = <int>{

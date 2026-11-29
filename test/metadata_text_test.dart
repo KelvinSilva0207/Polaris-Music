@@ -14,6 +14,12 @@ void main() {
       expect(MetadataText.repair('Rock â€™ roll'), 'Rock ’ roll');
     });
 
+    test('repara el euro y las comillas mal decodificadas', () {
+      expect(MetadataText.repair('â‚¬100'), '€100');
+      expect(MetadataText.repair('CafÃ© â‚¬ 5'), 'Café € 5');
+      expect(MetadataText.repair('â€œCafÃ©â€\u009D'), '“Café”');
+    });
+
     test('repara doble mojibake', () {
       expect(MetadataText.repair('ÃƒÂ©'), 'é');
     });
