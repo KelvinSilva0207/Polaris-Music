@@ -13,14 +13,22 @@ final Provider<LyricsService> lyricsServiceProvider = Provider<LyricsService>(
 final AutoDisposeFutureProviderFamily<LyricsResult?, Track>
 lyricsForTrackProvider = FutureProvider.autoDispose
     .family<LyricsResult?, Track>((Ref ref, Track track) {
-      return ref.watch(lyricsServiceProvider).resolve(track);
+      final LyricsService service = ref.watch(lyricsServiceProvider);
+      // Al cambiar de pista (o cerrar la vista) se descarta la busca anterior:
+      // ni su respuesta tardía ni sus errores pueden afectar a la pista nueva.
+      ref.onDispose(() => service.cancel(track.id));
+      return service.resolve(track);
     });
 
 /// Índice de la línea activa. Aunque la posición cambia ~5 veces/s, este
 /// provider solo notifica cuando cambia el índice, así que el panel de letras
 /// no reconstruye todas sus líneas en cada tick.
-final ProviderFamily<int?, Track> lyricsActiveIndexProvider =
-    Provider.family<int?, Track>((Ref ref, Track track) {
+///
+/// `autoDispose` es imprescindible: con un `Provider.family` normal quedaba un
+/// listener de posición vivo por cada pista escuchada, aunque la vista de
+/// letras ya no estuviera montada.
+final AutoDisposeProviderFamily<int?, Track> lyricsActiveIndexProvider =
+    Provider.autoDispose.family<int?, Track>((Ref ref, Track track) {
       final LyricsResult? result = ref
           .watch(lyricsForTrackProvider(track))
           .valueOrNull;
