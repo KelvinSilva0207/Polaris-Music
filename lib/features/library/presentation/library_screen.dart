@@ -161,24 +161,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 ),
               ],
               const SizedBox(height: 10),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: <Widget>[
-                    for (final LibraryView item in LibraryView.values)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text(item.fullLabel),
-                          tooltip: item.description,
-                          selected: item == view,
-                          onSelected: (_) =>
-                              ref.read(libraryViewProvider.notifier).state =
-                                  item,
-                        ),
-                      ),
-                  ],
-                ),
+              LibraryViewChips(
+                selected: view,
+                onSelected: (LibraryView item) =>
+                    ref.read(libraryViewProvider.notifier).state = item,
               ),
               const SizedBox(height: 10),
               // En móvil esta fila no cabe: se desplaza en vez de recortar
@@ -686,4 +672,41 @@ class _DuplicatesDialog extends ConsumerWidget {
       );
     }
   }
+}
+
+/// Selector Todas / Álbumes / Artistas / Carpetas.
+///
+/// Se aísla del resto de la pantalla para poder verificar en tests que la fila
+/// se desplaza en vez de recortar el último chip en ventanas estrechas.
+class LibraryViewChips extends StatelessWidget {
+  const LibraryViewChips({
+    super.key,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final LibraryView selected;
+  final ValueChanged<LibraryView> onSelected;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    child: Row(
+      // Sin `min`, el Row hereda las restricciones infinitas del scroll
+      // horizontal y el último chip queda cortado.
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (final LibraryView item in LibraryView.values)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: Text(item.fullLabel),
+              tooltip: item.description,
+              selected: item == selected,
+              onSelected: (_) => onSelected(item),
+            ),
+          ),
+      ],
+    ),
+  );
 }
