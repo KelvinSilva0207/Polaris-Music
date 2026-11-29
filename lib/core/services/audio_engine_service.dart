@@ -379,6 +379,12 @@ class AudioEngineService implements AudioOutputEngine {
   String? _heldLocalKey;
   Timer? _errorClearTimer;
 
+  /// mpv puede publicar `buffering=true` y nunca el `false` si el archivo
+  /// termina fallando en silencio. Sin este guardia el botón principal queda
+  /// permanentemente en spinner aunque ya no haya nada cargando.
+  Timer? _bufferingTimer;
+  static const Duration _bufferingTimeout = Duration(seconds: 12);
+
   DateTime _lastPositionEmit = DateTime.fromMillisecondsSinceEpoch(0);
   Duration? _pendingPosition;
   Timer? _positionTrailingTimer;
@@ -761,7 +767,14 @@ class AudioEngineService implements AudioOutputEngine {
     _subscriptions.addAll(<StreamSubscription<dynamic>>[
       _player.stream.playlist.listen(_onPlaylistChanged),
       _player.stream.playing.listen(
-        (bool value) => _emit(_state.copyWith(playing: value)),
+        (bool value) => _emit(
+          // mpv ya está sonando: cualquier buffering previo quedó resuelto,
+          // aunque no llegue a publicar el `buffering=false`.
+          _state.copyWith(
+            playing: value,
+            buffering: value ? false : _state.buffering,
+          ),
+        ),
       ),
       _player.stream.position.listen(_onPositionChanged),
       _player.stream.duration.listen(
@@ -1441,12 +1454,31 @@ class AudioEngineService implements AudioOutputEngine {
       return;
     }
     _emit(_state.copyWith(playing: true, buffering: false));
-    await _player.play();
+    try {
+      await _player.play();
+    } catch (error, stack) {
+      // Un `play()` sin cola o con mpv cerrado no puede dejar el botón
+      // anunciando reproducción: se informa y se vuelve al estado detenido.
+      AppLog.e(_tag, 'No se pudo iniciar la reproducción', error, stack);
+      _emitError(
+        sanitizePlaybackError(
+          error,
+          sourceLabel: _state.currentTrack?.sourceLabel,
+        ),
+        playing: false,
+      );
+    }
   }
 
   Future<void> pause() async {
-    _emit(_state.copyWith(playing: false));
-    await _player.pause();
+    // Pulsar sobre un spinner debe sacarlo de la carga aunque mpv nunca haya
+    // publicado el `buffering=false` correspondiente.
+    _emit(_state.copyWith(playing: false, buffering: false));
+    try {
+      await _player.pause();
+    } catch (error, stack) {
+      AppLog.w(_tag, 'mpv no pudo pausar', error, stack);
+    }
   }
 
   Future<void> playOrPause() => _state.playing ? pause() : play();
@@ -1801,10 +1833,27 @@ class AudioEngineService implements AudioOutputEngine {
   }
 
   void _emit(PlaybackSnapshot snapshot) {
+    final bool wasBuffering = _state.buffering;
     _state = snapshot;
+    if (snapshot.buffering && !wasBuffering) {
+      _armBufferingTimeout();
+    } else if (!snapshot.buffering) {
+      _bufferingTimer?.cancel();
+      _bufferingTimer = null;
+    }
     if (!_states.isClosed) {
       _states.add(snapshot);
     }
+  }
+
+  void _armBufferingTimeout() {
+    _bufferingTimer?.cancel();
+    _bufferingTimer = Timer(_bufferingTimeout, () {
+      _bufferingTimer = null;
+      if (_disposed || !_state.buffering) return;
+      AppLog.w(_tag, 'Buffering sin progreso; se retira el indicador de carga');
+      _emit(_state.copyWith(buffering: false));
+    });
   }
 
   Future<void> dispose() async {
@@ -1814,6 +1863,8 @@ class AudioEngineService implements AudioOutputEngine {
     _crossfadeTimer = null;
     _errorClearTimer?.cancel();
     _errorClearTimer = null;
+    _bufferingTimer?.cancel();
+    _bufferingTimer = null;
     _positionTrailingTimer?.cancel();
     _positionTrailingTimer = null;
     await _crossfadePositionSub?.cancel();
