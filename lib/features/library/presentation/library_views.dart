@@ -13,6 +13,7 @@ import '../domain/library_folder.dart';
 import '../domain/library_sort.dart';
 import '../domain/library_view.dart';
 import 'alphabet_index.dart';
+import 'library_layout.dart';
 import 'library_providers.dart';
 
 /// Lista de pistas compartida por Todas, álbumes, artistas y carpetas.
@@ -122,7 +123,12 @@ class LibraryGroupsView extends ConsumerWidget {
         Expanded(
           child: GridView.builder(
             key: PageStorageKey<String>('library-groups-${view.name}'),
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 120),
+            padding: const EdgeInsets.fromLTRB(
+              20,
+              12,
+              20,
+              libraryListBottomPadding,
+            ),
             gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
               maxCrossAxisExtent: (190 * scale).clamp(120.0, 340.0).toDouble(),
               mainAxisSpacing: 14 * scale,
@@ -269,11 +275,13 @@ class FoldersView extends ConsumerWidget {
     super.key,
     this.scale = 1,
     this.onManageFolders,
+    this.onScan,
     this.scanError,
   });
 
   final double scale;
   final VoidCallback? onManageFolders;
+  final VoidCallback? onScan;
   final String? scanError;
 
   static String? _loadError(
@@ -289,48 +297,71 @@ class FoldersView extends ConsumerWidget {
     return null;
   }
 
+  Widget? _emptyActions() {
+    final List<Widget> actions = <Widget>[
+      if (onManageFolders != null)
+        FilledButton.icon(
+          onPressed: onManageFolders,
+          icon: const Icon(Icons.create_new_folder_outlined),
+          label: const Text('Añadir carpeta'),
+        ),
+      if (onScan != null)
+        OutlinedButton.icon(
+          onPressed: onScan,
+          icon: const Icon(Icons.radar_rounded),
+          label: const Text('Escanear'),
+        ),
+    ];
+    if (actions.isEmpty) return null;
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 8,
+      runSpacing: 8,
+      children: actions,
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final AsyncValue<List<Track>> tracks = ref.watch(libraryAllTracksProvider);
     final AsyncValue<List<LibraryFolder>> folders = ref.watch(
       libraryFoldersProvider,
     );
-    // Sin este estado, la primera carga mostraba un fondo gris con el mensaje
-    // de "sin carpetas" durante unos instantes.
-    if ((tracks.isLoading && tracks.valueOrNull == null) ||
-        (folders.isLoading && folders.valueOrNull == null)) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
+    // No se devuelve un spinner aislado: el árbol se construye con lo que ya
+    // llegó de cada stream y sigue visible mientras el resto termina de cargar.
+    final bool waiting = tracks.isLoading || folders.isLoading;
     final String? loadError = _loadError(tracks, folders);
     final FolderLibrary library = ref.watch(folderLibraryProvider);
     final List<FolderNode> nodes = <FolderNode>[
       ...library.roots,
       if (library.unclassified != null) library.unclassified!,
     ];
+
     if (nodes.isEmpty) {
-      // Antes este era un EmptyState mudo: con la biblioteca vacía parecía un
-      // panel gris sin salida. El mensaje distingue "no hay nada" de "falló".
       return EmptyState(
         icon: Icons.folder_off_outlined,
-        title: 'Todavía no hay carpetas indexadas',
+        title: waiting
+            ? 'Preparando carpetas…'
+            : 'Todavía no hay carpetas indexadas',
         message:
             loadError ??
             scanError ??
-            'Añade una carpeta de música y pulsa “Escanear”.',
-        action: onManageFolders == null
-            ? null
-            : FilledButton.icon(
-                onPressed: onManageFolders,
-                icon: const Icon(Icons.create_new_folder_outlined),
-                label: const Text('Añadir carpeta'),
-              ),
+            (waiting
+                ? 'Leyendo la biblioteca. Si no aparece nada, añade una carpeta '
+                      'o escanea el almacenamiento.'
+                : 'Añade una carpeta de música y pulsa “Escanear”.'),
+        action: _emptyActions(),
       );
     }
 
     final Widget list = ListView.builder(
       key: const PageStorageKey<String>('library-folder-roots'),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+      padding: const EdgeInsets.fromLTRB(
+        libraryListHorizontalPadding,
+        8,
+        libraryListHorizontalPadding,
+        libraryListBottomPadding,
+      ),
       itemCount: nodes.length,
       itemBuilder: (BuildContext context, int index) {
         final FolderNode node = nodes[index];
@@ -364,22 +395,42 @@ class FoldersView extends ConsumerWidget {
     );
 
     final String? banner = loadError ?? scanError;
-    if (banner == null) return list;
-    // Un error parcial no debe borrar el árbol que sí se pudo construir.
+    if (banner == null && !waiting) return list;
+    // Un error parcial o una carga en curso no deben borrar el árbol que ya se
+    // pudo construir: el aviso va arriba y la lista conserva su altura.
     return Column(
       children: <Widget>[
-        Material(
-          color: Theme.of(context).colorScheme.errorContainer,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(
-              banner,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onErrorContainer,
+        if (banner != null)
+          Material(
+            color: Theme.of(context).colorScheme.errorContainer,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Text(
+                banner,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onErrorContainer,
+                ),
               ),
             ),
           ),
-        ),
+        if (waiting && banner == null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  Icons.sync_rounded,
+                  size: 14,
+                  color: context.inkAlpha(0.54),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'Actualizando…',
+                  style: TextStyle(color: context.inkAlpha(0.54)),
+                ),
+              ],
+            ),
+          ),
         Expanded(child: list),
       ],
     );
@@ -490,7 +541,12 @@ class _FolderBrowserPageState extends ConsumerState<FolderBrowserPage>
           else
             ListView.builder(
               key: PageStorageKey<String>('folder-content-${folder.path}'),
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+              padding: const EdgeInsets.fromLTRB(
+                libraryListHorizontalPadding,
+                8,
+                libraryListHorizontalPadding,
+                libraryListBottomPadding,
+              ),
               itemCount: folder.children.length + folder.directTracks.length,
               itemBuilder: (BuildContext context, int index) {
                 if (index < folder.children.length) {

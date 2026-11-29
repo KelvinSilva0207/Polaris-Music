@@ -341,6 +341,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   LibraryView.folders => FoldersView(
                     scale: artworkScale,
                     onManageFolders: _manageFolders,
+                    onScan: scan.running ? null : _scan,
                     scanError: scan.error,
                   ),
                 },
@@ -526,7 +527,8 @@ class _FoldersDialog extends ConsumerWidget {
                         ),
                       )
                     : ListView.builder(
-                        shrinkWrap: true,
+                        key: const PageStorageKey<String>('folders-dialog'),
+                        padding: const EdgeInsets.only(bottom: 8),
                         itemCount: list.length,
                         itemBuilder: (BuildContext context, int index) {
                           final LibraryFolder folder = list[index];

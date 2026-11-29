@@ -14,6 +14,7 @@ Future<void> _pumpFolders(
   required Stream<List<Track>> tracks,
   required Stream<List<LibraryFolder>> folders,
   VoidCallback? onManageFolders,
+  VoidCallback? onScan,
   String? scanError,
 }) async {
   await tester.pumpWidget(
@@ -26,6 +27,7 @@ Future<void> _pumpFolders(
         home: Scaffold(
           body: FoldersView(
             onManageFolders: onManageFolders,
+            onScan: onScan,
             scanError: scanError,
           ),
         ),
@@ -99,5 +101,69 @@ void main() {
 
     expect(find.text('Music'), findsOneWidget);
     expect(find.text('Todavía no hay carpetas indexadas'), findsNothing);
+  });
+
+  testWidgets('muestra las raíces mientras las pistas siguen cargando', (
+    WidgetTester tester,
+  ) async {
+    final StreamController<List<Track>> pending =
+        StreamController<List<Track>>();
+    addTearDown(() => pending.close());
+
+    await _pumpFolders(
+      tester,
+      tracks: pending.stream,
+      folders: Stream<List<LibraryFolder>>.value(<LibraryFolder>[
+        const LibraryFolder(id: 1, path: r'C:\Music', recursive: true),
+      ]),
+    );
+
+    expect(find.text('Music'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.textContaining('Actualizando'), findsOneWidget);
+  });
+
+  testWidgets('el estado vacío ofrece escanear', (WidgetTester tester) async {
+    bool scanned = false;
+    await _pumpFolders(
+      tester,
+      tracks: Stream<List<Track>>.value(const <Track>[]),
+      folders: Stream<List<LibraryFolder>>.value(const <LibraryFolder>[]),
+      onScan: () => scanned = true,
+    );
+
+    expect(find.text('Escanear'), findsOneWidget);
+    await tester.tap(find.text('Escanear'));
+    expect(scanned, isTrue);
+  });
+
+  testWidgets('la lista se desplaza hasta la última raíz con aviso', (
+    WidgetTester tester,
+  ) async {
+    final List<LibraryFolder> many = List<LibraryFolder>.generate(
+      40,
+      (int index) => LibraryFolder(
+        id: index + 1,
+        path: 'C:/Music/Carpeta ${index.toString().padLeft(2, '0')}',
+        recursive: true,
+      ),
+      growable: false,
+    );
+
+    await _pumpFolders(
+      tester,
+      tracks: Stream<List<Track>>.value(const <Track>[]),
+      folders: Stream<List<LibraryFolder>>.value(many),
+      scanError: 'Aviso de escaneo',
+    );
+
+    expect(find.text('Aviso de escaneo'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Carpeta 39'),
+      240,
+      scrollable: find.byType(Scrollable),
+    );
+    expect(find.text('Carpeta 39'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

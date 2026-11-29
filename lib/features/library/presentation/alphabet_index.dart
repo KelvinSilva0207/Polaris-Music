@@ -6,6 +6,7 @@ import '../../../core/models/track.dart';
 import '../../../core/theme/theme_tokens.dart';
 import '../../../shared/widgets/motion_scope.dart';
 import '../../../shared/widgets/track_tile.dart';
+import 'library_layout.dart';
 
 /// Orden del índice lateral: primero los títulos que no empiezan por letra
 /// (números, símbolos, emojis) y después el alfabeto español.
@@ -191,7 +192,12 @@ class _AlphabetizedTrackListState extends State<AlphabetizedTrackList> {
           child: ListView.builder(
             key: PageStorageKey<String>(widget.storageKey),
             controller: _controller,
-            padding: EdgeInsets.fromLTRB(16, 0, showRail ? 42 : 16, 120),
+            padding: EdgeInsets.fromLTRB(
+              libraryListHorizontalPadding,
+              0,
+              showRail ? 42 : libraryListHorizontalPadding,
+              libraryListBottomPadding,
+            ),
             itemExtent: extent,
             itemCount: widget.tracks.length,
             itemBuilder: (BuildContext context, int index) => TrackTile(
@@ -207,7 +213,7 @@ class _AlphabetizedTrackListState extends State<AlphabetizedTrackList> {
           Positioned(
             right: 2,
             top: 8,
-            bottom: 112,
+            bottom: libraryListBottomPadding - 8,
             child: _AlphabetRail(
               available: _positions.keys.toSet(),
               active: _active,
