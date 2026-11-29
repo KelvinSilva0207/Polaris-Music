@@ -30,7 +30,7 @@ class PolarisTokens extends ThemeExtension<PolarisTokens> {
     this.surfaceOpacity = 0.94,
     this.brightness = Brightness.dark,
     this.cardStyle = CardStyle.glassmorphic,
-    this.artworkShape = ArtworkShape.circleVinyl,
+    this.artworkShape = ArtworkShape.squareRounded,
     this.progressBarType = ProgressBarType.linearClassic,
     this.paletteMode = ColorPaletteMode.fixedPreset,
     this.background = const Color(0xFF0B0710),

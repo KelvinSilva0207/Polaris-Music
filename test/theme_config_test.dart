@@ -7,6 +7,18 @@ import 'package:polaris_music/core/theme/theme_tokens.dart';
 
 void main() {
   group('AppThemeConfig presets', () {
+    test('los tokens sin forma explícita usan la carátula cuadrada', () {
+      expect(
+        const PolarisTokens(accent: Color(0xFF8B5CF6)).artworkShape,
+        ArtworkShape.squareRounded,
+      );
+      expect(
+        PolarisTokens.fallback.artworkShape,
+        ArtworkShape.squareRounded,
+        reason: 'el respaldo no debe dibujar un vinilo antes de cargar el tema',
+      );
+    });
+
     test('los tres temas base tienen la combinación esperada', () {
       expect(
         AppThemeConfig.polarisVioletGlass.cardStyle,
