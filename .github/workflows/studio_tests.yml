@@ -25,6 +25,10 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - run: flutter pub get
+      - name: Install Linux desktop headers (native assets)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev
       - run: dart format --output=none --set-exit-if-changed .
       - run: flutter analyze --no-fatal-infos
       - run: flutter test test/studio_component_catalog_test.dart test/studio_layout_engine_test.dart test/studio_navigation_test.dart test/studio_now_playing_parity_test.dart test/studio_stabilization_test.dart --test-randomize-ordering-seed=42
