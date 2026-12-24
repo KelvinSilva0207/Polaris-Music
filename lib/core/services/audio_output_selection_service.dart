@@ -158,13 +158,30 @@ class AudioOutputSelectionService extends ChangeNotifier {
   StreamSubscription<AudioDevice>? _selectedSub;
   StreamSubscription<Map<String, String>>? _settingsSub;
 
+  /// Último valor visto de la preferencia de salida. Solo los cambios de esta
+  /// clave deben reaplicar el dispositivo; el resto de preferencias comparte
+  /// el mismo stream y no afecta a mpv.
+  String? _lastOutputPreference;
+
+  /// Cola única de las operaciones que tocan el motor o la preferencia.
+  /// Serializa recargas, selecciones y cambios por dispositivo ausente.
+  Future<void> _operationTail = Future<void>.value();
+
+  bool _writing = false;
+  bool _hasSuperseded = false;
+  String? _supersededValue;
+
+  /// Valores escritos por este servicio en la operación de escritura actual.
+  /// Sirve para reconocer sus ecos aunque lleguen con retraso, sin
+  /// confundirlos con una escritura ajena (eso provocaría un bucle).
+  final List<String?> _ownWrites = <String?>[];
+
   List<AudioOutputChoice> _choices = <AudioOutputChoice>[];
   AudioOutputChoice _selected = AudioOutputChoice.auto();
   String? _message;
   bool _platformSupportsSelection = true;
   bool _initialized = false;
   bool _disposed = false;
-  bool _suppressSettingsReaction = false;
   bool _applying = false;
   bool _handlingMissing = false;
 
@@ -207,16 +224,74 @@ class AudioOutputSelectionService extends ChangeNotifier {
     _selectedSub = _engine.currentAudioDeviceChanged.listen((_) {
       _refreshChoices();
     });
-    _settingsSub = _settings.changes.listen((_) {
-      if (!_suppressSettingsReaction) unawaited(reload());
-    });
+    // Se captura el valor antes de suscribirse: si ya viene de un cambio
+    // previo, no se pierde, y una notificación durante la inicialización se
+    // compara contra el valor vigente.
+    _lastOutputPreference = _settings.getString(
+      AppConstants.keyAudioOutputDevice,
+    );
+    _settingsSub = _settings.changes.listen(_onSettingsChanged);
 
     _refreshChoices();
     await reload();
   }
 
+  /// Reacciona a una notificación global de preferencias.
+  ///
+  /// La salida solo depende de [AppConstants.keyAudioOutputDevice]. Cambiar el
+  /// volumen, la pista actual o el tema no debe tocar `audio-device` en mpv.
+  void _onSettingsChanged(Map<String, String> values) {
+    final String? next = values[AppConstants.keyAudioOutputDevice];
+    if (_writing) {
+      // Eco de alguna de nuestras escrituras de esta operación.
+      final int echo = _ownWrites.indexOf(next);
+      if (echo >= 0) {
+        _ownWrites.removeAt(echo);
+        return;
+      }
+      // Otro valor durante la escritura propia: la escritura ajena gana y se
+      // vuelve a aplicar al terminar ([_writePreference]).
+      _hasSuperseded = true;
+      _supersededValue = next;
+      _lastOutputPreference = next;
+      return;
+    }
+    if (next == _lastOutputPreference) return;
+    _lastOutputPreference = next;
+    unawaited(_reloadFromNotification());
+  }
+
+  /// Encola una operación en la cola única.
+  ///
+  /// El futuro devuelto conserva el error para el llamador; la cola absorbe el
+  /// error y sigue operativa.
+  Future<void> _enqueue(Future<void> Function() action) {
+    final Future<void> next = _operationTail.then((_) => action());
+    _operationTail = next.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) {},
+    );
+    return next;
+  }
+
+  /// Recarga lanzada desde una notificación: nunca deja el error sin tratar.
+  Future<void> _reloadFromNotification() async {
+    try {
+      await reload();
+    } catch (error, stack) {
+      AppLog.w(
+        _tag,
+        'No se pudo aplicar el cambio de salida de audio',
+        error,
+        stack,
+      );
+    }
+  }
+
   /// Vuelve a leer la preferencia persistida y la aplica al motor.
-  Future<void> reload() async {
+  Future<void> reload() => _enqueue(_reloadFromSettings);
+
+  Future<void> _reloadFromSettings() async {
     if (_disposed) return;
     _platformSupportsSelection = _engine.audioOutputSelectionAvailable;
     if (!_platformSupportsSelection) {
@@ -233,26 +308,37 @@ class AudioOutputSelectionService extends ChangeNotifier {
         ? AudioDevice.auto()
         : AudioDevice(saved, _descriptionFor(saved) ?? saved);
 
-    if (target.name == 'auto' &&
-        _engine.currentAudioDevice.name == 'auto' &&
-        !hasExplicitSelection) {
-      _selected = AudioOutputChoice.auto();
-      _message = null;
-      _notify();
+    // El motor es la fuente de verdad. `_selected` puede coincidir con el
+    // destino y el motor estar en otro dispositivo, y al revés.
+    if (_engine.currentAudioDevice.name == target.name) {
+      _syncSelectedWith(target);
       return;
     }
     await _apply(target, persist: false);
   }
 
+  /// Alinea el estado visible con un destino que el motor ya aplicó.
+  void _syncSelectedWith(AudioDevice target) {
+    final AudioOutputChoice choice = _choiceFor(target);
+    final bool changed = _selected != choice || _message != null;
+    _selected = choice;
+    _message = null;
+    _refreshChoices();
+    if (changed) _notify();
+  }
+
   /// Fija una salida concreta. No toca la playlist ni la posición.
-  Future<void> select(AudioOutputChoice choice) async {
-    if (_disposed) return;
+  ///
+  /// La selección entra en la misma cola que las recargas: una recarga
+  /// pendiente ya no puede sobrescribirla, y el orden es determinista.
+  Future<void> select(AudioOutputChoice choice) {
+    if (_disposed) return Future<void>.value();
     if (!_platformSupportsSelection) {
       _message = unsupportedPlatformExplanation;
       _notify();
-      return;
+      return Future<void>.value();
     }
-    await _apply(choice.mediaKitDevice, persist: true);
+    return _enqueue(() => _apply(choice.mediaKitDevice, persist: true));
   }
 
   /// Vuelve a la selección automática del sistema.
@@ -265,6 +351,7 @@ class AudioOutputSelectionService extends ChangeNotifier {
   }
 
   Future<void> _apply(AudioDevice device, {required bool persist}) async {
+    if (_disposed) return;
     final bool isAuto = device.name == 'auto' || device.name.isEmpty;
     _applying = true;
     try {
@@ -301,30 +388,46 @@ class AudioOutputSelectionService extends ChangeNotifier {
     }
   }
 
-  Future<void> _persist(AudioDevice device) async {
-    _suppressSettingsReaction = true;
-    try {
-      final bool isAuto = device.name == 'auto' || device.name.isEmpty;
-      if (isAuto) {
-        await _settings.remove(AppConstants.keyAudioOutputDevice);
-      } else {
-        await _settings.setString(
-          AppConstants.keyAudioOutputDevice,
-          device.name,
-        );
-      }
-    } finally {
-      _suppressSettingsReaction = false;
-    }
+  Future<void> _persist(AudioDevice device) {
+    final bool isAuto = device.name == 'auto' || device.name.isEmpty;
+    return _writePreference(isAuto ? null : device.name);
   }
 
-  Future<void> _clearPreference() async {
-    _suppressSettingsReaction = true;
-    try {
-      await _settings.remove(AppConstants.keyAudioOutputDevice);
-    } finally {
-      _suppressSettingsReaction = false;
+  Future<void> _clearPreference() => _writePreference(null);
+
+  Future<void> _writeRaw(String? value) {
+    if (value == null) {
+      return _settings.remove(AppConstants.keyAudioOutputDevice);
     }
+    return _settings.setString(AppConstants.keyAudioOutputDevice, value);
+  }
+
+  /// Escribe la preferencia propia y reconcilia una escritura ajena.
+  ///
+  /// El eco de la escritura propia se reconoce por su valor. Si llega otro
+  /// valor mientras la escritura está en curso, esa escritura gana: se vuelve
+  /// a escribir al terminar para no resucitar una preferencia borrada y luego
+  /// se recarga la salida.
+  Future<void> _writePreference(String? value) async {
+    bool superseded = false;
+    String? current = value;
+    _ownWrites.clear();
+    while (true) {
+      _hasSuperseded = false;
+      _supersededValue = null;
+      _ownWrites.add(current);
+      _writing = true;
+      try {
+        await _writeRaw(current);
+      } finally {
+        _writing = false;
+      }
+      if (!_hasSuperseded) break;
+      superseded = true;
+      current = _supersededValue;
+    }
+    _lastOutputPreference = current;
+    if (superseded) unawaited(_reloadFromNotification());
   }
 
   void _refreshChoices() {
@@ -374,15 +477,40 @@ class AudioOutputSelectionService extends ChangeNotifier {
         !devices.any((AudioDevice device) => device.name == saved) &&
         !_applying &&
         !_handlingMissing) {
-      unawaited(_handleMissingDevice(saved));
+      _scheduleMissingDevice(saved);
     }
 
     if (changed) _notify();
   }
 
-  Future<void> _handleMissingDevice(String name) async {
+  /// Encola el manejo de un dispositivo ausente en la misma cola.
+  void _scheduleMissingDevice(String name) {
+    if (_handlingMissing || _disposed) return;
     _handlingMissing = true;
+    unawaited(
+      _enqueue(() => _handleMissingDevice(name)).then<void>(
+        (_) {},
+        onError: (Object error, StackTrace stack) {
+          AppLog.w(
+            _tag,
+            'No se pudo recuperar la salida de audio',
+            error,
+            stack,
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _handleMissingDevice(String name) async {
     try {
+      if (_disposed) return;
+      // El dispositivo puede volver antes de que la cola ejecute este manejo:
+      // la ausencia se comprobó al encolarlo, no al correrlo.
+      final bool stillMissing = !_engine.availableAudioDevices.any(
+        (AudioDevice device) => device.name == name,
+      );
+      if (!stillMissing) return;
       await _clearPreference();
       try {
         await _engine.setAudioDevice(AudioDevice.auto());
@@ -424,6 +552,7 @@ class AudioOutputSelectionService extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     _devicesSub?.cancel();
     _selectedSub?.cancel();

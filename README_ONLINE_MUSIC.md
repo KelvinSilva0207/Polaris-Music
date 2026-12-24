@@ -1,5 +1,9 @@
 # Módulo de Música Online y Descargas para Polaris Music
 
+> Documento de origen del módulo. La implementación ya cubre más fuentes que
+> Audius; la matriz vigente de búsqueda, tendencias, stream, descarga y límites
+> por fuente está en [`POLARIS_MUSIC_STATUS.md`](POLARIS_MUSIC_STATUS.md).
+
 ## Resumen
 
 Esta es la implementación del **Módulo de Música Online y Descargas** para Polaris Music, siguiendo la arquitectura Clean Architecture y el patrón estilo Metrolist. Permite buscar pistas en el catálogo abierto de Audius, reproducirlas en streaming y descargarlas a la biblioteca local.

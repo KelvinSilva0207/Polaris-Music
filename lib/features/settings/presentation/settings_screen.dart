@@ -31,6 +31,7 @@ import '../../../core/services/window_service.dart';
 import '../../../core/theme/theme_tokens.dart';
 import '../../../core/utils/diagnostics.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/utils/replay_gain.dart';
 import '../../../features/dynamic_island/presentation/island_providers.dart';
 import '../../../features/equalizer/presentation/equalizer_providers.dart';
 import '../../../features/equalizer/presentation/equalizer_screen.dart';
@@ -42,6 +43,7 @@ import '../../../features/player/presentation/player_providers.dart';
 import '../../../features/profiles_backup/domain/profiles_service.dart';
 import '../../../features/profiles_backup/presentation/profiles_providers.dart';
 import '../../../features/stats_sync/presentation/stats_screen.dart';
+import '../../../features/studio/presentation/studio_screen.dart';
 import '../../../shared/widgets/polaris_logo.dart';
 import '../../../shared/widgets/polaris_surface.dart';
 import 'customization_screen.dart';
@@ -81,8 +83,8 @@ const Map<_SettingsArea, List<int>> _areaSections = <_SettingsArea, List<int>>{
 /// tilde para que «parametrico» encuentre el ecualizador y «isla» la encuentre
 /// aunque esté ahora en Sistema.
 const Map<int, String> _sectionSearchTerms = <int, String>{
-  0: 'apariencia apariência tema temas color colores tipografia tipografía fuentes animacion animación movimiento galeria galería vinilo minimalista',
-  1: 'reproduccion reproducción replaygain volumen crossfade gapless silencios pausa auriculares transicion transición modo puro escuchar',
+  0: 'apariencia apariência tema temas color colores tipografia tipografía fuentes animacion animación movimiento galeria galería vinilo minimalista polaris studio now playing reproductor distribucion distribución componentes layout',
+  1: 'reproduccion reproducción replaygain replay gain volumen track album ganancia modos desactivado crossfade gapless silencios pausa auriculares transicion transición modo puro escuchar',
   2: 'biblioteca escanear escanear al iniciar indexar carpetas duplicados listas m3u metrolist gestionar',
   3: 'inicio estadisticas estadísticas escuchas historial reproducciones reproducidas playcount',
   4: 'ecualizador equalizer eq dsp parametrico paramétrico bandas filtros pure puro ganancia curva',
@@ -127,6 +129,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget build(BuildContext context) {
     final bool replayGain = ref.watch(
       playerControllerProvider.select((PlayerUiState s) => s.replayGainEnabled),
+    );
+    final ReplayGainMode replayGainMode = ref.watch(
+      playerControllerProvider.select((PlayerUiState s) => s.replayGainMode),
     );
     final bool pureAudio = ref.watch(
       equalizerControllerProvider.select((s) => s.pure),
@@ -188,6 +193,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
           ),
+          const SizedBox(height: 10),
+          _SettingCard(
+            key: const ValueKey<String>('settings-polaris-studio'),
+            icon: Icons.dashboard_customize_outlined,
+            title: 'Polaris Studio',
+            subtitle:
+                'Personaliza la apariencia y distribución del reproductor',
+            info:
+                'Ajusta los componentes, propiedades y distribución de '
+                'Now Playing con perfiles independientes para Android y '
+                'Windows.',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (BuildContext context) => const StudioScreen(),
+              ),
+            ),
+          ),
         ],
       ),
       _Section(
@@ -203,7 +225,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 const _InfoButton(
                   message:
                       'Ajusta la ganancia con las etiquetas ReplayGain de cada '
-                      'pista para que todas suenen parejo.',
+                      'pista para que todas suenen parejo. No analiza el audio '
+                      'ni crea etiquetas: si una pista no tiene etiquetas, su '
+                      'volumen no cambia.',
                 ),
               ],
             ),
@@ -211,6 +235,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (bool value) => ref
                 .read(playerControllerProvider.notifier)
                 .setReplayGainEnabled(value),
+          ),
+          const SizedBox(height: 8),
+          _ReplayGainModePanel(
+            enabled: replayGain,
+            mode: replayGainMode,
+            onChanged: (_ReplayGainOption option) {
+              final PlayerController controller = ref.read(
+                playerControllerProvider.notifier,
+              );
+              switch (option) {
+                case _ReplayGainOption.off:
+                  unawaited(controller.setReplayGainEnabled(false));
+                case _ReplayGainOption.track:
+                  unawaited(controller.setReplayGainMode(ReplayGainMode.track));
+                case _ReplayGainOption.album:
+                  unawaited(controller.setReplayGainMode(ReplayGainMode.album));
+              }
+            },
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -444,9 +486,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               const _InfoButton(
                 message:
-                    'Con filtros activos se aplica preamp automático y un '
-                    'limitador suave para evitar recortes. El modo puro los '
-                    'deja a todos fuera sin borrar tu curva.',
+                    'Con filtros, sub o preamp positivo se aplica compensación '
+                    'automática y un limitador suave (techo 0,89) para evitar '
+                    'recortes. El modo puro los deja a todos fuera sin borrar '
+                    'tu curva.',
               ),
             ],
           ),
@@ -920,6 +963,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final SettingsService settings = ref.read(settingsServiceProvider);
     await settings.resetPreferences();
     await settings.resetDeviceScopes();
+    final studioPlatform = ref.read(studioCurrentPlatformProvider);
+    if (studioPlatform != null) {
+      await ref
+          .read(studioPersonalizationServiceProvider)
+          .resetPlatform(studioPlatform);
+    } else {
+      await ref.read(studioPersonalizationServiceProvider).resetAll();
+    }
     await sl<GlobalHotkeyService>().resetDefaults();
     await sl<AudioDeviceProfileService>().setEnabled(false);
     await ref.read(motionControllerProvider.notifier).reload();
@@ -1404,6 +1455,106 @@ class _SettingLabel extends StatelessWidget {
   }
 }
 
+enum _ReplayGainOption { off, track, album }
+
+/// Selector de modo de ReplayGain con indicador del modo activo.
+class _ReplayGainModePanel extends StatelessWidget {
+  const _ReplayGainModePanel({
+    required this.enabled,
+    required this.mode,
+    required this.onChanged,
+  });
+
+  final bool enabled;
+  final ReplayGainMode mode;
+  final ValueChanged<_ReplayGainOption> onChanged;
+
+  static String _label(_ReplayGainOption option) => switch (option) {
+    _ReplayGainOption.off => 'Desactivado',
+    _ReplayGainOption.track => 'Track Gain',
+    _ReplayGainOption.album => 'Album Gain',
+  };
+
+  static String _description(_ReplayGainOption option) => switch (option) {
+    _ReplayGainOption.off => 'No aplica ganancia. Usa el volumen base.',
+    _ReplayGainOption.track =>
+      'Usa la etiqueta de la pista. Si falta, usa la del álbum.',
+    _ReplayGainOption.album =>
+      'Usa la etiqueta del álbum para conservar su equilibrio. Si falta, usa '
+          'la de la pista.',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final _ReplayGainOption selected = !enabled
+        ? _ReplayGainOption.off
+        : mode == ReplayGainMode.album
+        ? _ReplayGainOption.album
+        : _ReplayGainOption.track;
+    final PolarisTokens tokens = context.tokens;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      decoration: BoxDecoration(
+        color: tokens.accent.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: tokens.accent.withValues(alpha: 0.18)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.volume_up_outlined, size: 16, color: tokens.accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Modo actual: ${_label(selected)}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          RadioGroup<_ReplayGainOption>(
+            groupValue: selected,
+            onChanged: (_ReplayGainOption? option) {
+              if (option != null) onChanged(option);
+            },
+            child: Column(
+              children: <Widget>[
+                for (final _ReplayGainOption option in _ReplayGainOption.values)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    leading: Radio<_ReplayGainOption>(value: option),
+                    title: Text(_label(option)),
+                    subtitle: Text(
+                      _description(option),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: context.inkAlpha(0.56),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Si no hay etiquetas ReplayGain, el volumen no cambia. El volumen '
+            'base que eliges no se modifica.',
+            style: TextStyle(fontSize: 11, color: context.inkAlpha(0.54)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Icono de información discreto: explica un ajuste solo cuando se pulsa.
 class _InfoButton extends StatelessWidget {
   const _InfoButton({required this.message});
@@ -1444,6 +1595,7 @@ class _InfoButton extends StatelessWidget {
 /// Tarjeta de navegación única para agrupar ajustes relacionados.
 class _SettingCard extends StatelessWidget {
   const _SettingCard({
+    super.key,
     required this.icon,
     required this.title,
     required this.subtitle,
@@ -2383,7 +2535,10 @@ class _ProfilesSection extends ConsumerWidget {
 
       // Los controladores leen la caché de SettingsService al construirse, así
       // que se reciclan para reflejar temas, EQ y audio sin reiniciar la app.
+      await ref.read(studioPersonalizationServiceProvider).reload();
       ref.invalidate(themeControllerProvider);
+      ref.invalidate(typographyProvider);
+      ref.invalidate(compactStylesProvider);
       ref.invalidate(equalizerControllerProvider);
       ref.invalidate(playerControllerProvider);
 

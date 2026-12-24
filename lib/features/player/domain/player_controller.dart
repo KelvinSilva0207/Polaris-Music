@@ -10,6 +10,7 @@ import '../../../core/services/audio_engine_service.dart';
 import '../../../core/services/playback_session_service.dart';
 import '../../../core/services/settings_service.dart';
 import '../../../core/utils/logger.dart';
+import '../../../core/utils/replay_gain.dart';
 
 /// Estado que consume la UI del reproductor.
 ///
@@ -28,6 +29,7 @@ class PlayerUiState {
     this.silenceTrimStartMs = 0,
     this.silenceTrimEndMs = 0,
     this.replayGainEnabled = true,
+    this.replayGainMode = ReplayGainMode.track,
     this.gaplessEnabled = true,
     this.activePlaylistId,
     this.loopA,
@@ -47,6 +49,7 @@ class PlayerUiState {
   final int silenceTrimStartMs;
   final int silenceTrimEndMs;
   final bool replayGainEnabled;
+  final ReplayGainMode replayGainMode;
   final bool gaplessEnabled;
 
   /// Playlist que originó la cola actual, si la hubo. Se persiste con la sesión.
@@ -75,6 +78,7 @@ class PlayerUiState {
     int? silenceTrimStartMs,
     int? silenceTrimEndMs,
     bool? replayGainEnabled,
+    ReplayGainMode? replayGainMode,
     bool? gaplessEnabled,
     Object? activePlaylistId = _unset,
     Object? loopA = _unset,
@@ -92,6 +96,7 @@ class PlayerUiState {
     silenceTrimStartMs: silenceTrimStartMs ?? this.silenceTrimStartMs,
     silenceTrimEndMs: silenceTrimEndMs ?? this.silenceTrimEndMs,
     replayGainEnabled: replayGainEnabled ?? this.replayGainEnabled,
+    replayGainMode: replayGainMode ?? this.replayGainMode,
     gaplessEnabled: gaplessEnabled ?? this.gaplessEnabled,
     activePlaylistId: identical(activePlaylistId, _unset)
         ? this.activePlaylistId
@@ -120,6 +125,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
          PlayerUiState(
            playback: engine.state,
            replayGainEnabled: _settings.replayGainEnabled,
+           replayGainMode: _settings.replayGainMode,
            // Crossfade usa dos decks: no puede convivir con gapless estricto.
            gaplessEnabled: _settings.crossfadeEnabled
                ? false
@@ -131,6 +137,14 @@ class PlayerController extends StateNotifier<PlayerUiState> {
            silenceTrimEndMs: _settings.silenceTrimEndMs,
          ),
        ) {
+    // Aplica la preferencia persistida al arrancar sin esperar a un cambio de
+    // pista ni reiniciar la reproducción.
+    unawaited(
+      _engine.configureReplayGain(
+        enabled: _settings.replayGainEnabled,
+        mode: _settings.replayGainMode,
+      ),
+    );
     unawaited(
       _engine.configureCrossfade(
         enabled: _settings.crossfadeEnabled,
@@ -308,7 +322,15 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       await _engine.playTrack(track);
     }
     if (track.isPersisted) {
-      unawaited(_settings.setInt(AppConstants.keyLastTrackId, track.id));
+      // Silenciosa: la clave no tiene oyentes. El formato es el mismo que
+      // `setInt` ('<id>'), así que `getInt` y los respaldos no cambian.
+      unawaited(
+        _settings.setString(
+          AppConstants.keyLastTrackId,
+          '${track.id}',
+          notify: false,
+        ),
+      );
     }
   }
 
@@ -317,7 +339,13 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     await _engine.setQueue(tracks, startIndex: startIndex);
     final Track started = tracks[startIndex.clamp(0, tracks.length - 1)];
     if (started.isPersisted) {
-      unawaited(_settings.setInt(AppConstants.keyLastTrackId, started.id));
+      unawaited(
+        _settings.setString(
+          AppConstants.keyLastTrackId,
+          '${started.id}',
+          notify: false,
+        ),
+      );
     }
   }
 
@@ -402,19 +430,29 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   Future<void> seekFraction(double value) => _engine.seekToProgress(value);
 
-  /// Volumen efectivo del motor (0–100) para gestos relativos.
-  double get volumePercent => _engine.state.volume;
+  /// Volumen base del usuario (0–100) para gestos relativos.
+  ///
+  /// No es el volumen efectivo: ReplayGain, el fundido de sueño y el crossfade
+  /// se aplican por debajo sin alterar esta preferencia.
+  double get volumePercent => _engine.state.baseVolume;
 
   Future<void> setVolume(double percent) async {
-    await _engine.setVolume(percent);
+    final double value = percent.clamp(0.0, 100.0);
+    await _engine.setVolume(value);
     // Arrastrar el deslizador dispara decenas de eventos por segundo; la
-    // escritura en SQLite se agrupa para no castigar el disco.
-    _pendingVolume = percent / 100;
+    // escritura en SQLite se agrupa para no castigar el disco. Solo se guarda
+    // el volumen base elegido, nunca el efectivo atenuado.
+    _pendingVolume = value / 100;
     _volumeSaveTimer?.cancel();
     _volumeSaveTimer = Timer(const Duration(milliseconds: 400), () {
-      final double? value = _pendingVolume;
+      final double? pending = _pendingVolume;
       _pendingVolume = null;
-      if (value != null) unawaited(_settings.saveVolume(value));
+      // Silenciosa: el volumen se lee bajo demanda y ya está acotado a 0..1.
+      if (pending != null) {
+        unawaited(
+          _settings.setDouble(AppConstants.keyVolume, pending, notify: false),
+        );
+      }
     });
   }
 
@@ -524,10 +562,39 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   // Ajustes de audio
   // ---------------------------------------------------------------------------
 
-  Future<void> setReplayGainEnabled(bool value) async {
-    await _engine.setReplayGainEnabled(value);
-    await _settings.setBool(AppConstants.keyReplayGain, value);
-    state = state.copyWith(replayGainEnabled: value);
+  Future<void> setReplayGainEnabled(bool value) =>
+      _applyReplayGain(enabled: value, mode: state.replayGainMode);
+
+  /// Cambia entre Track Gain y Album Gain y activa ReplayGain si estaba apagado.
+  Future<void> setReplayGainMode(ReplayGainMode mode) =>
+      _applyReplayGain(enabled: true, mode: mode);
+
+  Future<void> _applyReplayGain({
+    required bool enabled,
+    required ReplayGainMode mode,
+  }) async {
+    // Mismo estado: no se reescribe SQLite ni se reaplica el volumen.
+    if (state.replayGainEnabled == enabled && state.replayGainMode == mode) {
+      return;
+    }
+    await _engine.configureReplayGain(enabled: enabled, mode: mode);
+    if (_settings.replayGainEnabled != enabled) {
+      await _settings.setBool(
+        AppConstants.keyReplayGain,
+        enabled,
+        notify: false,
+      );
+    }
+    if (_settings.replayGainMode != mode) {
+      await _settings.setString(
+        AppConstants.keyReplayGainMode,
+        mode.name,
+        notify: false,
+      );
+    }
+    if (mounted) {
+      state = state.copyWith(replayGainEnabled: enabled, replayGainMode: mode);
+    }
   }
 
   /// Gapless estricto y crossfade son excluyentes: mpv encadena pistas sin
@@ -717,7 +784,11 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     unawaited(_engine.setFadeFactor(1));
     _volumeSaveTimer?.cancel();
     final double? pending = _pendingVolume;
-    if (pending != null) unawaited(_settings.saveVolume(pending));
+    if (pending != null) {
+      unawaited(
+        _settings.setDouble(AppConstants.keyVolume, pending, notify: false),
+      );
+    }
     unawaited(_saveSession());
     _session.unregisterFlush();
     super.dispose();

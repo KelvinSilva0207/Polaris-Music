@@ -12,9 +12,25 @@ void main() {
     final File manifest = File('android/app/src/main/AndroidManifest.xml');
     expect(manifest.existsSync(), isTrue);
     final String source = manifest.readAsStringSync();
-    expect(source, contains('android:label="Polaris Music"'));
+    expect(source, contains('android:label="@string/app_name"'));
     expect(source, contains('android:icon="@mipmap/ic_launcher"'));
     expect(source, contains('android:roundIcon="@mipmap/ic_launcher_round"'));
+    final File releaseStrings = File(
+      'android/app/src/main/res/values/strings.xml',
+    );
+    expect(releaseStrings.existsSync(), isTrue);
+    expect(
+      releaseStrings.readAsStringSync(),
+      contains('<string name="app_name">Polaris Music</string>'),
+    );
+    final File debugStrings = File(
+      'android/app/src/debug/res/values/strings.xml',
+    );
+    expect(debugStrings.existsSync(), isTrue);
+    expect(
+      debugStrings.readAsStringSync(),
+      contains('<string name="app_name">Polaris Music Dev</string>'),
+    );
 
     for (final String density in <String>[
       'mdpi',

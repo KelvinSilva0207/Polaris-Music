@@ -116,6 +116,22 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Identidad propia del canal de desarrollo: un `flutter run` no
+            // ocupa el paquete oficial ni su firma, así que el APK publicado
+            // se puede instalar encima de la app de producción.
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+        }
+
+        // La variante `profile` la crea el plugin de Flutter al aplicar. Aquí
+        // solo se ajusta: es también un canal de desarrollo, así que no debe
+        // ocupar el paquete oficial ni heredar su firma.
+        maybeCreate("profile").apply {
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+        }
+
         release {
             signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")

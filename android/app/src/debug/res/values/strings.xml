@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Etiqueta del canal de desarrollo: se puede distinguir de la app
+         oficial aunque las dos estén instaladas a la vez. -->
+    <string name="app_name">Polaris Music Dev</string>
+</resources>

@@ -77,6 +77,21 @@ void main() {
       expect(wide, greaterThan(0));
     });
 
+    test('el pico incluye el centro exacto de una campana con Q alto', () {
+      // 1031.6 Hz cae entre dos muestras de la rejilla (1004 y 1060 Hz).
+      const double center = 1031.6;
+      const EqualizerConfig config = EqualizerConfig(
+        mode: EqMode.parametric,
+        filters: <ParametricFilter>[
+          ParametricFilter(frequencyHz: center, gainDb: 12, q: 18),
+        ],
+      );
+      expect(
+        FrequencyResponse.peakDb(config, includePreamp: true),
+        closeTo(12, 0.1),
+      );
+    });
+
     test('la escala logarítmica es reversible', () {
       const double width = 320;
       for (final double hz in <double>[20, 100, 1000, 10000, 20000]) {

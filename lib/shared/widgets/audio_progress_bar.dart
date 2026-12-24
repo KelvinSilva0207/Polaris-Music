@@ -414,7 +414,7 @@ class _VolumeSliderState extends ConsumerState<VolumeSlider> {
     final double volume = ref
         .watch(
           playerControllerProvider.select(
-            (PlayerUiState s) => s.playback.volume,
+            (PlayerUiState s) => s.playback.baseVolume,
           ),
         )
         .clamp(0.0, 100.0);

@@ -95,31 +95,22 @@ class _FilterCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Switch(
-                value: filter.enabled,
-                onChanged: (bool value) =>
-                    onChanged(index, filter.copyWith(enabled: value)),
-              ),
-              Icon(
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final Widget stateIcon = Icon(
                 active ? Icons.check_circle_rounded : Icons.circle_outlined,
                 size: 14,
                 color: active ? accent : context.inkAlpha(0.38),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'F${index + 1} · ${_summary(filter)}',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: active ? context.onPanel : context.inkAlpha(0.54),
-                  ),
+              );
+              final Widget title = Text(
+                'F${index + 1} · ${_summary(filter)}',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: active ? context.onPanel : context.inkAlpha(0.54),
                 ),
-              ),
-              const SizedBox(width: 6),
-              DropdownButton<ParametricFilterType>(
+              );
+              final Widget typePicker = DropdownButton<ParametricFilterType>(
                 value: filter.type,
                 dropdownColor: context.tokens.panelOverlay,
                 style: TextStyle(color: context.onPanel, fontSize: 12),
@@ -137,14 +128,59 @@ class _FilterCard extends StatelessWidget {
                     onChanged(index, filter.copyWith(type: type));
                   }
                 },
-              ),
-              IconButton(
+              );
+              final Widget removeButton = IconButton(
                 tooltip: 'Eliminar filtro',
                 icon: const Icon(Icons.close_rounded, size: 18),
                 color: context.inkAlpha(0.38),
                 onPressed: () => onRemove(index),
-              ),
-            ],
+              );
+              // En tarjetas estrechas el selector de tipo y el resumen no
+              // caben en una sola fila: se colocan en dos filas sin recortar
+              // ningún control.
+              if (constraints.maxWidth < 420) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Switch(
+                          value: filter.enabled,
+                          onChanged: (bool value) =>
+                              onChanged(index, filter.copyWith(enabled: value)),
+                        ),
+                        stateIcon,
+                        const SizedBox(width: 6),
+                        Expanded(child: title),
+                        removeButton,
+                      ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8, bottom: 4),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: typePicker,
+                      ),
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                children: <Widget>[
+                  Switch(
+                    value: filter.enabled,
+                    onChanged: (bool value) =>
+                        onChanged(index, filter.copyWith(enabled: value)),
+                  ),
+                  stateIcon,
+                  const SizedBox(width: 6),
+                  Expanded(child: title),
+                  const SizedBox(width: 6),
+                  typePicker,
+                  removeButton,
+                ],
+              );
+            },
           ),
           Opacity(
             opacity: active ? 1 : 0.55,

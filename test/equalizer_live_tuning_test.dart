@@ -296,4 +296,43 @@ void main() {
     await controller.setSub(enabled: true);
     expect(engine.filters, hasLength(afterFilter + 1));
   });
+
+  test(
+    'cambiar preamp durante la reproducción protege y respeta el signo',
+    () async {
+      final FakeSettingsService settings = FakeSettingsService();
+      await settings.setBool(AppConstants.keyEqEnabled, true);
+      final _RecordingEngine engine = _RecordingEngine();
+      final EqualizerController controller = build(
+        settings: settings,
+        engine: engine,
+      );
+      addTearDown(controller.dispose);
+      await controller.load();
+
+      await controller.setPreamp(6);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(
+        engine.filters.last,
+        'lavfi=[volume=6.00dB,alimiter=limit=0.89:level=0]',
+      );
+      expect(controller.state.preampDb, 6);
+
+      await controller.setPreamp(-6);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(engine.filters.last, 'lavfi=[volume=-6.00dB]');
+      expect(controller.state.preampDb, -6);
+
+      // El modo puro y el interruptor general retiran también el limitador sin
+      // borrar el preamp guardado.
+      await controller.setPure(true);
+      expect(engine.filters.last, '');
+      expect(controller.state.preampDb, -6);
+      await controller.setPure(false);
+      expect(engine.filters.last, 'lavfi=[volume=-6.00dB]');
+      await controller.setEnabled(false);
+      expect(engine.filters.last, '');
+      expect(controller.state.preampDb, -6);
+    },
+  );
 }

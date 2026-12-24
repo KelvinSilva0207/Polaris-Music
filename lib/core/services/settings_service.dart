@@ -4,6 +4,7 @@ import 'dart:convert';
 import '../constants/app_constants.dart';
 import '../database/app_database.dart';
 import '../models/scrobble_config.dart';
+import '../utils/replay_gain.dart';
 
 /// Acceso tipado a las preferencias persistidas en la tabla `settings`.
 ///
@@ -19,6 +20,9 @@ class SettingsService {
 
   Map<String, String> _values = const <String, String>{};
   bool _loaded = false;
+
+  /// Silencia los avisos intermedios de un restablecimiento agrupado.
+  bool _notifySuppressed = false;
 
   bool get isLoaded => _loaded;
 
@@ -50,6 +54,8 @@ class SettingsService {
       double.tryParse(getString(key) ?? '') ?? fallback;
 
   Future<void> setString(String key, String value, {bool notify = true}) async {
+    // Sin cambio real no hay escritura ni aviso: la caché ya tiene ese valor.
+    if (_values[key] == value) return;
     await _dao.setValue(key, value);
     _values = <String, String>{..._values, key: value};
     if (notify) _notify();
@@ -77,6 +83,8 @@ class SettingsService {
       setString(key, value.toStringAsFixed(4), notify: notify);
 
   Future<void> remove(String key) async {
+    // Antes de [load] la caché no es la autoridad: se deja actuar al DAO.
+    if (_loaded && !_values.containsKey(key)) return;
     await _dao.remove(key);
     final Map<String, String> next = <String, String>{..._values}..remove(key);
     _values = next;
@@ -88,9 +96,37 @@ class SettingsService {
   /// Usa [remove] para mantener la caché y el stream sincronizados. Nunca
   /// llama a `SettingsDao.clear()` sin scope: eso borraría credenciales,
   /// introducción y sesión de reproducción.
+  ///
+  /// Los borrados actualizan la caché uno a uno, pero el aviso sale una sola
+  /// vez al final. Si un borrado falla, la caché queda con lo que sí se borró,
+  /// se avisa de ese estado parcial y el error se propaga.
   Future<void> resetPreferences() async {
-    for (final String key in AppConstants.resettablePreferenceKeys) {
-      if (getString(key) != null) await remove(key);
+    // [getString] es virtual: las subclases de pruebas mantienen su propio
+    // almacén y también deben ver qué claves existen.
+    final List<String> keys = <String>[
+      for (final String key in AppConstants.resettablePreferenceKeys)
+        if (getString(key) != null) key,
+    ];
+    if (keys.isEmpty) return;
+
+    _notifySuppressed = true;
+    Object? failure;
+    StackTrace? failureStack;
+    try {
+      for (final String key in keys) {
+        await remove(key);
+      }
+    } catch (error, stack) {
+      failure = error;
+      failureStack = stack;
+    } finally {
+      _notifySuppressed = false;
+    }
+
+    // Un evento con el estado final, también si el borrado quedó a medias.
+    if (keys.any((String key) => getString(key) == null)) _notify();
+    if (failure != null) {
+      Error.throwWithStackTrace(failure, failureStack!);
     }
   }
 
@@ -110,6 +146,12 @@ class SettingsService {
   /// Atajos para las preferencias usadas por la app.
   bool get replayGainEnabled =>
       boolOr(AppConstants.keyReplayGain, fallback: true);
+
+  /// Etiqueta preferida: pista (valor inicial) o álbum.
+  ReplayGainMode get replayGainMode =>
+      stringOr(AppConstants.keyReplayGainMode, '') == ReplayGainMode.album.name
+      ? ReplayGainMode.album
+      : ReplayGainMode.track;
 
   /// Modo puro: bypass de la cadena de filtros sin borrar la curva guardada.
   bool get pureAudio => boolOr(AppConstants.keyPureAudio, fallback: false);
@@ -256,6 +298,7 @@ class SettingsService {
       setDouble(AppConstants.keyVolume, value.clamp(0.0, 1.0));
 
   void _notify() {
+    if (_notifySuppressed) return;
     if (!_changes.isClosed) {
       _changes.add(values);
     }

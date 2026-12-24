@@ -40,6 +40,7 @@ import '../services/tray_service.dart';
 import '../services/update_service.dart';
 import '../services/widget_bridge_service.dart';
 import '../services/window_service.dart';
+import '../studio/studio_personalization_service.dart';
 import '../utils/logger.dart';
 
 /// Contenedor de servicios (patrón service locator con GetIt).
@@ -92,6 +93,11 @@ class ServiceLocator {
     final SettingsService settings = SettingsService(database.settingsDao);
     await settings.load();
     sl.registerSingleton<SettingsService>(settings);
+    final StudioPersonalizationService studio = StudioPersonalizationService(
+      settings,
+    );
+    await studio.load();
+    sl.registerSingleton<StudioPersonalizationService>(studio);
     final StoragePathsService storagePaths = StoragePathsService(settings);
     sl.registerSingleton<StoragePathsService>(storagePaths);
     sl.registerSingleton<PlaybackSessionService>(

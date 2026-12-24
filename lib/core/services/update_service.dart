@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:package_info_plus/package_info_plus.dart';
@@ -9,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../constants/app_constants.dart';
 import '../constants/app_paths.dart';
 import '../models/update_info.dart';
+import '../utils/download_integrity.dart';
 import '../utils/file_utils.dart';
 import '../utils/logger.dart';
 import '../utils/semver.dart';
@@ -33,6 +35,180 @@ class UpdateService {
   Future<Directory> get downloadsDirectory => _updatesDirectory();
 
   String? _currentVersion;
+
+  /// Resultado de la última verificación de integridad realizada en [download].
+  String? _lastVerifiedPath;
+  DownloadVerificationResult? _lastVerificationResult;
+  int? _lastExpectedSize;
+  String? _lastExpectedSha256;
+
+  /// Devuelve el resultado de verificar el archivo descargado en [path].
+  ///
+  /// Si coincide con la última descarga devuelve el resultado ya calculado en
+  /// streaming; en caso contrario vuelve a comprobar tamaño y SHA-256 usando
+  /// los metadatos de la última descarga.
+  DownloadVerificationResult verificationResultFor(String path) {
+    final String? verifiedPath = _lastVerifiedPath;
+    final DownloadVerificationResult? cached = _lastVerificationResult;
+    if (verifiedPath == path && cached != null) return cached;
+
+    final File file = File(path);
+    if (!file.existsSync()) {
+      return const Rejected(
+        sizeChecked: false,
+        hashChecked: false,
+        reason: 'archivo_inexistente',
+      );
+    }
+    final int size = file.lengthSync();
+    if (size == 0) {
+      return const Rejected(
+        sizeChecked: false,
+        hashChecked: false,
+        reason: 'archivo_vacio',
+      );
+    }
+
+    bool sizeChecked = false;
+    final int? expectedSize = _lastExpectedSize;
+    if (expectedSize != null) {
+      sizeChecked = true;
+      if (size != expectedSize) {
+        return Rejected(
+          sizeChecked: true,
+          hashChecked: false,
+          reason: 'tamaño_incorrecto',
+        );
+      }
+    }
+
+    bool hashChecked = false;
+    final String? expectedSha256 = _lastExpectedSha256;
+    if (expectedSha256 != null) {
+      final String? normalized = _normalizeSha256(expectedSha256);
+      if (normalized == null || normalized.isEmpty) {
+        return Rejected(
+          sizeChecked: sizeChecked,
+          hashChecked: false,
+          reason: 'digest_malformado',
+        );
+      }
+      hashChecked = true;
+      final String actual = sha256
+          .convert(file.readAsBytesSync())
+          .bytes
+          .map((int b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+      if (actual != normalized) {
+        return Rejected(
+          sizeChecked: sizeChecked,
+          hashChecked: true,
+          reason: 'hash_incorrecto',
+        );
+      }
+    }
+
+    if (!sizeChecked && !hashChecked) {
+      return const Unverified(sizeChecked: false, hashChecked: false);
+    }
+    return Verified(sizeChecked: sizeChecked, hashChecked: hashChecked);
+  }
+
+  /// Extrae el tamaño en bytes de un asset de GitHub Releases.
+  ///
+  /// Solo acepta enteros positivos o doubles con valor entero positivo;
+  /// rechaza strings, booleanos, cero y negativos.
+  static int? parseAssetSize(Map<String, dynamic>? asset) {
+    if (asset == null) return null;
+    final Object? raw = asset['size'];
+    final int value;
+    if (raw is int) {
+      value = raw;
+    } else if (raw is double && raw.isFinite && raw == raw.truncateToDouble()) {
+      value = raw.toInt();
+    } else {
+      return null;
+    }
+    return value > 0 ? value : null;
+  }
+
+  /// Extrae y normaliza el SHA-256 del campo `digest` de un asset.
+  ///
+  /// Acepta el prefijo `sha256:` en cualquier caso, espacios alrededor y
+  /// devuelve el hexadecimal en minúsculas. Devuelve `null` si el formato no
+  /// corresponde a un digest SHA-256 válido.
+  static String? parseAssetSha256(Map<String, dynamic>? asset) {
+    if (asset == null) return null;
+    final Object? raw = asset['digest'];
+    if (raw is! String) return null;
+    return _normalizeSha256(raw);
+  }
+
+  static String? _normalizeSha256(String raw) {
+    String value = raw.trim();
+    const String prefix = 'sha256:';
+    if (value.toLowerCase().startsWith(prefix)) {
+      value = value.substring(prefix.length).trim();
+    }
+    if (value.length != 64) return null;
+    if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(value)) return null;
+    return value.toLowerCase();
+  }
+
+  /// Selecciona el asset descargable apropiado para la plataforma actual.
+  static Map<String, dynamic>? selectAsset(dynamic rawAssets) {
+    if (rawAssets is! List) return null;
+    final List<Map<String, dynamic>> assets = rawAssets
+        .whereType<Map<String, dynamic>>()
+        .where(
+          (Map<String, dynamic> a) =>
+              (a['browser_download_url'] as String?) != null,
+        )
+        .where((Map<String, dynamic> a) {
+          final String name = (a['name'] as String? ?? '').toLowerCase();
+          if (_ignoredAssetExtensions.any(name.endsWith)) return false;
+          if (_ignoredAssetNames.contains(name)) return false;
+          return true;
+        })
+        .toList(growable: false);
+    if (assets.isEmpty) return null;
+
+    final List<String> preferredExtensions;
+    if (kIsWeb) {
+      preferredExtensions = <String>[];
+    } else if (Platform.isWindows) {
+      preferredExtensions = <String>['.exe', '.msix', '.msixbundle', '.zip'];
+    } else if (Platform.isAndroid) {
+      preferredExtensions = <String>['.apk', '.aab'];
+    } else {
+      preferredExtensions = <String>[];
+    }
+
+    int score(Map<String, dynamic> asset) {
+      final String name = (asset['name'] as String? ?? '').toLowerCase();
+      int value = 0;
+      for (int i = 0; i < preferredExtensions.length; i++) {
+        if (name.endsWith(preferredExtensions[i])) {
+          value += (preferredExtensions.length - i) * 10;
+          break;
+        }
+      }
+      if (name.contains('setup') || name.contains('installer')) {
+        value += 6;
+      }
+      if (name.contains('polaris')) {
+        value += 2;
+      }
+      return value;
+    }
+
+    final List<Map<String, dynamic>> sorted =
+        List<Map<String, dynamic>>.of(assets)
+          ..sort((Map<String, dynamic> a, Map<String, dynamic> b) {
+            return score(b).compareTo(score(a));
+          });
+    return sorted.first;
+  }
 
   Future<String> currentVersion() async {
     final String? cached = _currentVersion;
@@ -79,8 +255,9 @@ class UpdateService {
       final bool available =
           latest != null && installed != null && latest > installed;
 
-      final String? assetUrl = _pickAsset(json['assets']);
-      final String? assetName = _pickAssetName(json['assets']);
+      final Map<String, dynamic>? chosen = selectAsset(json['assets']);
+      final String? assetUrl = chosen?['browser_download_url'] as String?;
+      final String? assetName = chosen?['name'] as String?;
 
       return UpdateInfo(
         currentVersion: current,
@@ -92,6 +269,8 @@ class UpdateService {
             (json['html_url'] as String?) ?? AppConstants.githubReleasesPage,
         downloadUrl: assetUrl,
         assetName: assetName,
+        assetSize: parseAssetSize(chosen),
+        expectedSha256: parseAssetSha256(chosen),
         publishedAt: DateTime.tryParse((json['published_at'] as String?) ?? '')
             ?.toLocal(),
       );
@@ -109,74 +288,6 @@ class UpdateService {
     }
   }
 
-  String? _pickAsset(dynamic assets) {
-    final Map<String, dynamic>? chosen = _chooseAsset(assets);
-    return chosen?['browser_download_url'] as String?;
-  }
-
-  String? _pickAssetName(dynamic assets) {
-    final Map<String, dynamic>? chosen = _chooseAsset(assets);
-    return chosen?['name'] as String?;
-  }
-
-  /// Prefiere el instalador de la plataforma actual; si no existe, cualquier
-  /// archivo descargable de la release.
-  ///
-  /// En Windows se prioriza el instalador (`Polaris-Music-Setup-*.exe`) sobre
-  /// otros `.exe` o el ZIP portable, para que el botón "Instalar ahora" reciba
-  /// siempre el paquete correcto.
-  Map<String, dynamic>? _chooseAsset(dynamic rawAssets) {
-    if (rawAssets is! List) return null;
-    final List<Map<String, dynamic>> assets = rawAssets
-        .whereType<Map<String, dynamic>>()
-        .where(
-          (Map<String, dynamic> a) =>
-              (a['browser_download_url'] as String?) != null,
-        )
-        .where((Map<String, dynamic> a) {
-          final String name = (a['name'] as String? ?? '').toLowerCase();
-          return !_ignoredAssetExtensions.any(name.endsWith);
-        })
-        .toList(growable: false);
-    if (assets.isEmpty) return null;
-
-    final List<String> preferredExtensions;
-    if (kIsWeb) {
-      preferredExtensions = <String>[];
-    } else if (Platform.isWindows) {
-      preferredExtensions = <String>['.exe', '.msix', '.msixbundle', '.zip'];
-    } else if (Platform.isAndroid) {
-      preferredExtensions = <String>['.apk', '.aab'];
-    } else {
-      preferredExtensions = <String>[];
-    }
-
-    int score(Map<String, dynamic> asset) {
-      final String name = (asset['name'] as String? ?? '').toLowerCase();
-      int value = 0;
-      for (int i = 0; i < preferredExtensions.length; i++) {
-        if (name.endsWith(preferredExtensions[i])) {
-          value += (preferredExtensions.length - i) * 10;
-          break;
-        }
-      }
-      if (name.contains('setup') || name.contains('installer')) {
-        value += 6;
-      }
-      if (name.contains('polaris')) {
-        value += 2;
-      }
-      return value;
-    }
-
-    final List<Map<String, dynamic>> sorted =
-        List<Map<String, dynamic>>.of(assets)
-          ..sort((Map<String, dynamic> a, Map<String, dynamic> b) {
-            return score(b).compareTo(score(a));
-          });
-    return sorted.first;
-  }
-
   static const List<String> _ignoredAssetExtensions = <String>[
     '.sha256',
     '.sha512',
@@ -187,6 +298,12 @@ class UpdateService {
     '.yaml',
     '.blockmap',
   ];
+
+  static const Set<String> _ignoredAssetNames = <String>{
+    'sha256sums',
+    'sha512sums',
+    'checksums',
+  };
 
   /// Descarga el binario de la release. Devuelve la ruta local, o `null`.
   Future<String?> download(
@@ -225,6 +342,35 @@ class UpdateService {
         onReceiveProgress: onProgress,
       );
 
+      final DownloadVerificationResult verification =
+          await verifyDownloadedFile(
+            File(target),
+            expectedSize: info.assetSize,
+            expectedSha256: info.expectedSha256,
+          );
+      if (verification is Rejected) {
+        AppLog.w(
+          _tag,
+          'Integridad de la descarga rechazada (${verification.reason}): $target',
+        );
+        try {
+          final File rejected = File(target);
+          if (await rejected.exists()) await rejected.delete();
+        } catch (error, stack) {
+          AppLog.w(
+            _tag,
+            'No se pudo eliminar la descarga rechazada',
+            error,
+            stack,
+          );
+        }
+        return null;
+      }
+      _lastVerifiedPath = target;
+      _lastVerificationResult = verification;
+      _lastExpectedSize = info.assetSize;
+      _lastExpectedSha256 = info.expectedSha256;
+
       final String? resolved = _resolveDownloadedBinary(dir, target);
       if (resolved == null) {
         AppLog.w(_tag, 'No se encontró un binario válido en ${dir.path}');
@@ -239,7 +385,12 @@ class UpdateService {
       AppLog.i(_tag, 'Actualización descargada en $resolved ($size bytes)');
       return resolved;
     } on DioException catch (error, stack) {
-      AppLog.w(_tag, 'Falló la descarga de la actualización', error, stack);
+      AppLog.w(
+        _tag,
+        'Falló la descarga de la actualización: ${error.message ?? error.type.name}',
+        error,
+        stack,
+      );
       return null;
     } catch (error, stack) {
       AppLog.w(_tag, 'Error inesperado al descargar', error, stack);
@@ -254,9 +405,7 @@ class UpdateService {
   /// se busca un `.apk`.
   String? _resolveDownloadedBinary(Directory dir, String downloaded) {
     final File direct = File(downloaded);
-    if (direct.existsSync() &&
-        direct.lengthSync() > 0 &&
-        _isInstallerCandidate(direct.path)) {
+    if (direct.existsSync() && direct.lengthSync() > 0) {
       return direct.path;
     }
 

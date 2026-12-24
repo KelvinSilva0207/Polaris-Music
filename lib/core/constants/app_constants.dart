@@ -6,7 +6,7 @@ class AppConstants {
   AppConstants._();
 
   static const String appName = 'Polaris Music';
-  static const String appVersionFallback = '1.3.1';
+  static const String appVersionFallback = '1.4.0';
   static const String githubOwner = 'KelvinSilva0207';
   static const String githubRepo = 'Polaris-Music';
   static const String githubReleasesUrl =
@@ -177,6 +177,7 @@ class AppConstants {
   /// Claves de preferencias (tabla `settings`).
   static const String keyOnboardingDone = 'onboarding.done';
   static const String keyReplayGain = 'audio.replay_gain';
+  static const String keyReplayGainMode = 'audio.replay_gain_mode';
 
   /// Bypass temporal de todo el DSP: EQ, sub-armónico, preamp y limitador.
   static const String keyPureAudio = 'audio.pure';
@@ -214,6 +215,9 @@ class AppConstants {
   static const String keyAccentColor = 'theme.accent';
   static const String keyThemeConfig = 'theme.config';
   static const String keyThemeProfiles = 'theme.profiles';
+
+  /// Personalización versionada por plataforma (Polaris Studio).
+  static const String keyStudioPersonalization = 'studio.personalization.v1';
   static const String keyMotionConfig = 'ui.motion';
   static const String keyCompactIslandStyle = 'ui.style.island';
   static const String keyCompactMiniStyle = 'ui.style.mini';
@@ -257,6 +261,7 @@ class AppConstants {
   /// no se eliminan.
   static const List<String> resettablePreferenceKeys = <String>[
     keyReplayGain,
+    keyReplayGainMode,
     keyPureAudio,
     keyGapless,
     keyCrossfade,

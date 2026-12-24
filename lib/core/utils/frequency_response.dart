@@ -51,20 +51,35 @@ class FrequencyResponse {
 
   /// Ganancia máxima de la curva en dB, sin contar el preamplificador.
   ///
-  /// Se evalúa en una rejilla logarítmica fija: es determinista, no depende de
-  /// la pista y cuesta lo mismo tanto con 2 bandas como con 31. El valor se
-  /// usa para bajar la ganancia antes del limitador cuando hay procesamiento.
+  /// Se evalúa en una rejilla logarítmica fija y, además, en las frecuencias
+  /// exactas de cada banda o filtro: con Q alto la rejilla puede caer entre
+  /// muestras y perder el centro de la campana. Es determinista, no depende de
+  /// la pista y el coste es despreciable. El valor se usa para bajar la
+  /// ganancia antes del limitador cuando hay procesamiento.
   static double peakDb(EqualizerConfig config, {bool includePreamp = false}) {
     double peak = double.negativeInfinity;
-    for (int i = 0; i < peakSamples; i++) {
-      final double t = i / (peakSamples - 1);
-      final double hz = minHz * math.pow(maxHz / minHz, t).toDouble();
+    void consider(double hz) {
       final double db = dbAt(
         frequencyHz: hz,
         config: config,
         includePreamp: includePreamp,
       );
       if (db > peak) peak = db;
+    }
+
+    for (int i = 0; i < peakSamples; i++) {
+      final double t = i / (peakSamples - 1);
+      final double hz = minHz * math.pow(maxHz / minHz, t).toDouble();
+      consider(hz);
+    }
+    if (config.mode == EqMode.parametric) {
+      for (final ParametricFilter filter in config.filters) {
+        if (filter.enabled) consider(filter.frequencyHz);
+      }
+    } else {
+      for (final double hz in config.frequencies) {
+        consider(hz);
+      }
     }
     return peak.isFinite ? peak : 0;
   }

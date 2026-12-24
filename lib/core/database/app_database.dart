@@ -70,9 +70,10 @@ class AppDatabase extends _$AppDatabase {
   final bool _manageBackups;
 
   /// v5 añade tablas propias para referencias online (sin filas falsas en
-  /// `Tracks`). La migración es aditiva y no toca biblioteca ni historial.
+  /// `Tracks`). v6 añade los picos ReplayGain. Las migraciones son aditivas y
+  /// no tocan biblioteca ni historial.
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   static final List<Index> _libraryIndexes = <Index>[
     Index(
@@ -146,6 +147,12 @@ class AppDatabase extends _$AppDatabase {
         // PlayHistory. Los favoritos/contadores locales nunca se tocan.
         await m.create(onlineReferences);
         await m.create(onlineReferenceTracks);
+      }
+      if (from < 6) {
+        // v6: picos ReplayGain opcionales. Solo añade columnas nullable; las
+        // ganancias existentes y el resto de la fila quedan intactos.
+        await m.addColumn(tracks, tracks.replayGainTrackPeak);
+        await m.addColumn(tracks, tracks.replayGainAlbumPeak);
       }
     },
     beforeOpen: (details) async {

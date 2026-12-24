@@ -222,6 +222,28 @@ class $TracksTable extends Tracks with TableInfo<$TracksTable, TrackRow> {
         type: DriftSqlType.double,
         requiredDuringInsert: false,
       );
+  static const VerificationMeta _replayGainTrackPeakMeta =
+      const VerificationMeta('replayGainTrackPeak');
+  @override
+  late final GeneratedColumn<double> replayGainTrackPeak =
+      GeneratedColumn<double>(
+        'replay_gain_track_peak',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _replayGainAlbumPeakMeta =
+      const VerificationMeta('replayGainAlbumPeak');
+  @override
+  late final GeneratedColumn<double> replayGainAlbumPeak =
+      GeneratedColumn<double>(
+        'replay_gain_album_peak',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _isFavoriteMeta = const VerificationMeta(
     'isFavorite',
   );
@@ -318,6 +340,8 @@ class $TracksTable extends Tracks with TableInfo<$TracksTable, TrackRow> {
     externalId,
     replayGainTrackDb,
     replayGainAlbumDb,
+    replayGainTrackPeak,
+    replayGainAlbumPeak,
     isFavorite,
     playCount,
     skipCount,
@@ -473,6 +497,24 @@ class $TracksTable extends Tracks with TableInfo<$TracksTable, TrackRow> {
         ),
       );
     }
+    if (data.containsKey('replay_gain_track_peak')) {
+      context.handle(
+        _replayGainTrackPeakMeta,
+        replayGainTrackPeak.isAcceptableOrUnknown(
+          data['replay_gain_track_peak']!,
+          _replayGainTrackPeakMeta,
+        ),
+      );
+    }
+    if (data.containsKey('replay_gain_album_peak')) {
+      context.handle(
+        _replayGainAlbumPeakMeta,
+        replayGainAlbumPeak.isAcceptableOrUnknown(
+          data['replay_gain_album_peak']!,
+          _replayGainAlbumPeakMeta,
+        ),
+      );
+    }
     if (data.containsKey('is_favorite')) {
       context.handle(
         _isFavoriteMeta,
@@ -601,6 +643,14 @@ class $TracksTable extends Tracks with TableInfo<$TracksTable, TrackRow> {
         DriftSqlType.double,
         data['${effectivePrefix}replay_gain_album_db'],
       ),
+      replayGainTrackPeak: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}replay_gain_track_peak'],
+      ),
+      replayGainAlbumPeak: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}replay_gain_album_peak'],
+      ),
       isFavorite: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}is_favorite'],
@@ -664,6 +714,10 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
   /// Ganancia ReplayGain en dB (etiqueta REPLAYGAIN_TRACK_GAIN / APE).
   final double? replayGainTrackDb;
   final double? replayGainAlbumDb;
+
+  /// Pico lineal ReplayGain (etiquetas REPLAYGAIN_TRACK_PEAK / ALBUM_PEAK).
+  final double? replayGainTrackPeak;
+  final double? replayGainAlbumPeak;
   final bool isFavorite;
   final int playCount;
   final int skipCount;
@@ -691,6 +745,8 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
     this.externalId,
     this.replayGainTrackDb,
     this.replayGainAlbumDb,
+    this.replayGainTrackPeak,
+    this.replayGainAlbumPeak,
     required this.isFavorite,
     required this.playCount,
     required this.skipCount,
@@ -744,6 +800,12 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
     }
     if (!nullToAbsent || replayGainAlbumDb != null) {
       map['replay_gain_album_db'] = Variable<double>(replayGainAlbumDb);
+    }
+    if (!nullToAbsent || replayGainTrackPeak != null) {
+      map['replay_gain_track_peak'] = Variable<double>(replayGainTrackPeak);
+    }
+    if (!nullToAbsent || replayGainAlbumPeak != null) {
+      map['replay_gain_album_peak'] = Variable<double>(replayGainAlbumPeak);
     }
     map['is_favorite'] = Variable<bool>(isFavorite);
     map['play_count'] = Variable<int>(playCount);
@@ -800,6 +862,12 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
       replayGainAlbumDb: replayGainAlbumDb == null && nullToAbsent
           ? const Value.absent()
           : Value(replayGainAlbumDb),
+      replayGainTrackPeak: replayGainTrackPeak == null && nullToAbsent
+          ? const Value.absent()
+          : Value(replayGainTrackPeak),
+      replayGainAlbumPeak: replayGainAlbumPeak == null && nullToAbsent
+          ? const Value.absent()
+          : Value(replayGainAlbumPeak),
       isFavorite: Value(isFavorite),
       playCount: Value(playCount),
       skipCount: Value(skipCount),
@@ -841,6 +909,12 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
       replayGainAlbumDb: serializer.fromJson<double?>(
         json['replayGainAlbumDb'],
       ),
+      replayGainTrackPeak: serializer.fromJson<double?>(
+        json['replayGainTrackPeak'],
+      ),
+      replayGainAlbumPeak: serializer.fromJson<double?>(
+        json['replayGainAlbumPeak'],
+      ),
       isFavorite: serializer.fromJson<bool>(json['isFavorite']),
       playCount: serializer.fromJson<int>(json['playCount']),
       skipCount: serializer.fromJson<int>(json['skipCount']),
@@ -873,6 +947,8 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
       'externalId': serializer.toJson<String?>(externalId),
       'replayGainTrackDb': serializer.toJson<double?>(replayGainTrackDb),
       'replayGainAlbumDb': serializer.toJson<double?>(replayGainAlbumDb),
+      'replayGainTrackPeak': serializer.toJson<double?>(replayGainTrackPeak),
+      'replayGainAlbumPeak': serializer.toJson<double?>(replayGainAlbumPeak),
       'isFavorite': serializer.toJson<bool>(isFavorite),
       'playCount': serializer.toJson<int>(playCount),
       'skipCount': serializer.toJson<int>(skipCount),
@@ -903,6 +979,8 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
     Value<String?> externalId = const Value.absent(),
     Value<double?> replayGainTrackDb = const Value.absent(),
     Value<double?> replayGainAlbumDb = const Value.absent(),
+    Value<double?> replayGainTrackPeak = const Value.absent(),
+    Value<double?> replayGainAlbumPeak = const Value.absent(),
     bool? isFavorite,
     int? playCount,
     int? skipCount,
@@ -934,6 +1012,12 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
     replayGainAlbumDb: replayGainAlbumDb.present
         ? replayGainAlbumDb.value
         : this.replayGainAlbumDb,
+    replayGainTrackPeak: replayGainTrackPeak.present
+        ? replayGainTrackPeak.value
+        : this.replayGainTrackPeak,
+    replayGainAlbumPeak: replayGainAlbumPeak.present
+        ? replayGainAlbumPeak.value
+        : this.replayGainAlbumPeak,
     isFavorite: isFavorite ?? this.isFavorite,
     playCount: playCount ?? this.playCount,
     skipCount: skipCount ?? this.skipCount,
@@ -981,6 +1065,12 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
       replayGainAlbumDb: data.replayGainAlbumDb.present
           ? data.replayGainAlbumDb.value
           : this.replayGainAlbumDb,
+      replayGainTrackPeak: data.replayGainTrackPeak.present
+          ? data.replayGainTrackPeak.value
+          : this.replayGainTrackPeak,
+      replayGainAlbumPeak: data.replayGainAlbumPeak.present
+          ? data.replayGainAlbumPeak.value
+          : this.replayGainAlbumPeak,
       isFavorite: data.isFavorite.present
           ? data.isFavorite.value
           : this.isFavorite,
@@ -1017,6 +1107,8 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
           ..write('externalId: $externalId, ')
           ..write('replayGainTrackDb: $replayGainTrackDb, ')
           ..write('replayGainAlbumDb: $replayGainAlbumDb, ')
+          ..write('replayGainTrackPeak: $replayGainTrackPeak, ')
+          ..write('replayGainAlbumPeak: $replayGainAlbumPeak, ')
           ..write('isFavorite: $isFavorite, ')
           ..write('playCount: $playCount, ')
           ..write('skipCount: $skipCount, ')
@@ -1049,6 +1141,8 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
     externalId,
     replayGainTrackDb,
     replayGainAlbumDb,
+    replayGainTrackPeak,
+    replayGainAlbumPeak,
     isFavorite,
     playCount,
     skipCount,
@@ -1080,6 +1174,8 @@ class TrackRow extends DataClass implements Insertable<TrackRow> {
           other.externalId == this.externalId &&
           other.replayGainTrackDb == this.replayGainTrackDb &&
           other.replayGainAlbumDb == this.replayGainAlbumDb &&
+          other.replayGainTrackPeak == this.replayGainTrackPeak &&
+          other.replayGainAlbumPeak == this.replayGainAlbumPeak &&
           other.isFavorite == this.isFavorite &&
           other.playCount == this.playCount &&
           other.skipCount == this.skipCount &&
@@ -1109,6 +1205,8 @@ class TracksCompanion extends UpdateCompanion<TrackRow> {
   final Value<String?> externalId;
   final Value<double?> replayGainTrackDb;
   final Value<double?> replayGainAlbumDb;
+  final Value<double?> replayGainTrackPeak;
+  final Value<double?> replayGainAlbumPeak;
   final Value<bool> isFavorite;
   final Value<int> playCount;
   final Value<int> skipCount;
@@ -1136,6 +1234,8 @@ class TracksCompanion extends UpdateCompanion<TrackRow> {
     this.externalId = const Value.absent(),
     this.replayGainTrackDb = const Value.absent(),
     this.replayGainAlbumDb = const Value.absent(),
+    this.replayGainTrackPeak = const Value.absent(),
+    this.replayGainAlbumPeak = const Value.absent(),
     this.isFavorite = const Value.absent(),
     this.playCount = const Value.absent(),
     this.skipCount = const Value.absent(),
@@ -1164,6 +1264,8 @@ class TracksCompanion extends UpdateCompanion<TrackRow> {
     this.externalId = const Value.absent(),
     this.replayGainTrackDb = const Value.absent(),
     this.replayGainAlbumDb = const Value.absent(),
+    this.replayGainTrackPeak = const Value.absent(),
+    this.replayGainAlbumPeak = const Value.absent(),
     this.isFavorite = const Value.absent(),
     this.playCount = const Value.absent(),
     this.skipCount = const Value.absent(),
@@ -1193,6 +1295,8 @@ class TracksCompanion extends UpdateCompanion<TrackRow> {
     Expression<String>? externalId,
     Expression<double>? replayGainTrackDb,
     Expression<double>? replayGainAlbumDb,
+    Expression<double>? replayGainTrackPeak,
+    Expression<double>? replayGainAlbumPeak,
     Expression<bool>? isFavorite,
     Expression<int>? playCount,
     Expression<int>? skipCount,
@@ -1221,6 +1325,10 @@ class TracksCompanion extends UpdateCompanion<TrackRow> {
       if (externalId != null) 'external_id': externalId,
       if (replayGainTrackDb != null) 'replay_gain_track_db': replayGainTrackDb,
       if (replayGainAlbumDb != null) 'replay_gain_album_db': replayGainAlbumDb,
+      if (replayGainTrackPeak != null)
+        'replay_gain_track_peak': replayGainTrackPeak,
+      if (replayGainAlbumPeak != null)
+        'replay_gain_album_peak': replayGainAlbumPeak,
       if (isFavorite != null) 'is_favorite': isFavorite,
       if (playCount != null) 'play_count': playCount,
       if (skipCount != null) 'skip_count': skipCount,
@@ -1251,6 +1359,8 @@ class TracksCompanion extends UpdateCompanion<TrackRow> {
     Value<String?>? externalId,
     Value<double?>? replayGainTrackDb,
     Value<double?>? replayGainAlbumDb,
+    Value<double?>? replayGainTrackPeak,
+    Value<double?>? replayGainAlbumPeak,
     Value<bool>? isFavorite,
     Value<int>? playCount,
     Value<int>? skipCount,
@@ -1279,6 +1389,8 @@ class TracksCompanion extends UpdateCompanion<TrackRow> {
       externalId: externalId ?? this.externalId,
       replayGainTrackDb: replayGainTrackDb ?? this.replayGainTrackDb,
       replayGainAlbumDb: replayGainAlbumDb ?? this.replayGainAlbumDb,
+      replayGainTrackPeak: replayGainTrackPeak ?? this.replayGainTrackPeak,
+      replayGainAlbumPeak: replayGainAlbumPeak ?? this.replayGainAlbumPeak,
       isFavorite: isFavorite ?? this.isFavorite,
       playCount: playCount ?? this.playCount,
       skipCount: skipCount ?? this.skipCount,
@@ -1351,6 +1463,16 @@ class TracksCompanion extends UpdateCompanion<TrackRow> {
     if (replayGainAlbumDb.present) {
       map['replay_gain_album_db'] = Variable<double>(replayGainAlbumDb.value);
     }
+    if (replayGainTrackPeak.present) {
+      map['replay_gain_track_peak'] = Variable<double>(
+        replayGainTrackPeak.value,
+      );
+    }
+    if (replayGainAlbumPeak.present) {
+      map['replay_gain_album_peak'] = Variable<double>(
+        replayGainAlbumPeak.value,
+      );
+    }
     if (isFavorite.present) {
       map['is_favorite'] = Variable<bool>(isFavorite.value);
     }
@@ -1395,6 +1517,8 @@ class TracksCompanion extends UpdateCompanion<TrackRow> {
           ..write('externalId: $externalId, ')
           ..write('replayGainTrackDb: $replayGainTrackDb, ')
           ..write('replayGainAlbumDb: $replayGainAlbumDb, ')
+          ..write('replayGainTrackPeak: $replayGainTrackPeak, ')
+          ..write('replayGainAlbumPeak: $replayGainAlbumPeak, ')
           ..write('isFavorite: $isFavorite, ')
           ..write('playCount: $playCount, ')
           ..write('skipCount: $skipCount, ')
@@ -6229,6 +6353,8 @@ typedef $$TracksTableCreateCompanionBuilder = TracksCompanion Function({
   Value<String?> externalId,
   Value<double?> replayGainTrackDb,
   Value<double?> replayGainAlbumDb,
+  Value<double?> replayGainTrackPeak,
+  Value<double?> replayGainAlbumPeak,
   Value<bool> isFavorite,
   Value<int> playCount,
   Value<int> skipCount,
@@ -6257,6 +6383,8 @@ typedef $$TracksTableUpdateCompanionBuilder = TracksCompanion Function({
   Value<String?> externalId,
   Value<double?> replayGainTrackDb,
   Value<double?> replayGainAlbumDb,
+  Value<double?> replayGainTrackPeak,
+  Value<double?> replayGainAlbumPeak,
   Value<bool> isFavorite,
   Value<int> playCount,
   Value<int> skipCount,
@@ -6433,6 +6561,16 @@ class $$TracksTableFilterComposer
 
   ColumnFilters<double> get replayGainAlbumDb => $composableBuilder(
     column: $table.replayGainAlbumDb,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get replayGainTrackPeak => $composableBuilder(
+    column: $table.replayGainTrackPeak,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get replayGainAlbumPeak => $composableBuilder(
+    column: $table.replayGainAlbumPeak,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -6651,6 +6789,16 @@ class $$TracksTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<double> get replayGainTrackPeak => $composableBuilder(
+    column: $table.replayGainTrackPeak,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get replayGainAlbumPeak => $composableBuilder(
+    column: $table.replayGainAlbumPeak,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get isFavorite => $composableBuilder(
     column: $table.isFavorite,
     builder: (column) => ColumnOrderings(column),
@@ -6766,6 +6914,16 @@ class $$TracksTableAnnotationComposer
 
   GeneratedColumn<double> get replayGainAlbumDb => $composableBuilder(
     column: $table.replayGainAlbumDb,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get replayGainTrackPeak => $composableBuilder(
+    column: $table.replayGainTrackPeak,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get replayGainAlbumPeak => $composableBuilder(
+    column: $table.replayGainAlbumPeak,
     builder: (column) => column,
   );
 
@@ -6919,6 +7077,8 @@ class $$TracksTableTableManager
                 Value<String?> externalId = const Value.absent(),
                 Value<double?> replayGainTrackDb = const Value.absent(),
                 Value<double?> replayGainAlbumDb = const Value.absent(),
+                Value<double?> replayGainTrackPeak = const Value.absent(),
+                Value<double?> replayGainAlbumPeak = const Value.absent(),
                 Value<bool> isFavorite = const Value.absent(),
                 Value<int> playCount = const Value.absent(),
                 Value<int> skipCount = const Value.absent(),
@@ -6946,6 +7106,8 @@ class $$TracksTableTableManager
                 externalId: externalId,
                 replayGainTrackDb: replayGainTrackDb,
                 replayGainAlbumDb: replayGainAlbumDb,
+                replayGainTrackPeak: replayGainTrackPeak,
+                replayGainAlbumPeak: replayGainAlbumPeak,
                 isFavorite: isFavorite,
                 playCount: playCount,
                 skipCount: skipCount,
@@ -6975,6 +7137,8 @@ class $$TracksTableTableManager
                 Value<String?> externalId = const Value.absent(),
                 Value<double?> replayGainTrackDb = const Value.absent(),
                 Value<double?> replayGainAlbumDb = const Value.absent(),
+                Value<double?> replayGainTrackPeak = const Value.absent(),
+                Value<double?> replayGainAlbumPeak = const Value.absent(),
                 Value<bool> isFavorite = const Value.absent(),
                 Value<int> playCount = const Value.absent(),
                 Value<int> skipCount = const Value.absent(),
@@ -7002,6 +7166,8 @@ class $$TracksTableTableManager
                 externalId: externalId,
                 replayGainTrackDb: replayGainTrackDb,
                 replayGainAlbumDb: replayGainAlbumDb,
+                replayGainTrackPeak: replayGainTrackPeak,
+                replayGainAlbumPeak: replayGainAlbumPeak,
                 isFavorite: isFavorite,
                 playCount: playCount,
                 skipCount: skipCount,

@@ -91,7 +91,9 @@ class _PhoneModeShellState extends ConsumerState<PhoneModeShell>
       ),
     );
     final double volume = ref.watch(
-      playerControllerProvider.select((PlayerUiState s) => s.playback.volume),
+      playerControllerProvider.select(
+        (PlayerUiState s) => s.playback.baseVolume,
+      ),
     );
     final CompactStyleConfig style = ref.watch(
       compactStyleProvider(CompactSurface.phone),

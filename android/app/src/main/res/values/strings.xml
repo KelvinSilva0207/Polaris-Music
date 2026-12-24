@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Nombre visible de la app oficial. El build de debug lo sustituye por
+         "Polaris Music Dev" (android/app/src/debug/res/values/strings.xml). -->
+    <string name="app_name">Polaris Music</string>
+</resources>

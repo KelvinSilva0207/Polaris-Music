@@ -15,6 +15,7 @@ import '../theme/compact_style_config.dart';
 import '../theme/typography_config.dart';
 import '../utils/file_utils.dart';
 import '../utils/logger.dart';
+import '../../features/library/domain/smart_playlist.dart';
 
 /// Resumen de un respaldo exportado o importado.
 class BackupSummary {
@@ -64,6 +65,17 @@ class BackupSummary {
 /// estilos compactos), conserva el `configJson` completo de cada preset de EQ
 /// (paramétrico + sub-armónico) y respeta el perfil activo. Los respaldos v1 se
 /// siguen importando: si falta `themes` se leen las claves legacy de `settings`.
+///
+/// v3 añade a cada lista `isSmart` y `smartRule`. En las listas inteligentes se
+/// exporta la regla y no las pistas; las normales conservan sus pistas en orden
+/// (incluidas las repetidas). Los respaldos v1/v2 se siguen importando: sin
+/// `isSmart` la lista es normal, salvo que `description` sea una regla conocida
+/// y no haya pistas (lista inteligente exportada por versiones anteriores).
+///
+/// Política de conflictos al restaurar: el nombre (sin espacios exteriores y
+/// sin distinguir mayúsculas) identifica la lista. Si ya existe una lista con
+/// ese nombre, la existente gana: no se sobrescribe y se añade un aviso.
+/// Restaurar el mismo respaldo varias veces no duplica listas.
 class BackupService {
   BackupService(this._db, {this._settingsService})
     : _settings = _db.settingsDao,
@@ -74,7 +86,7 @@ class BackupService {
       _lyrics = _db.lyricsDao;
 
   static const String _tag = 'Backup';
-  static const int _formatVersion = 2;
+  static const int _formatVersion = 3;
 
   /// Preferencias que contienen credenciales y no deben viajar en un backup.
   static const String _credentialPrefix = 'online.';
@@ -88,6 +100,7 @@ class BackupService {
     AppConstants.keyCompactMiniStyle,
     AppConstants.keyCompactPhoneStyle,
     AppConstants.keyCompactPlayerStyle,
+    AppConstants.keyStudioPersonalization,
   };
 
   static const Map<String, String> _compactKeys = <String, String>{
@@ -131,10 +144,15 @@ class BackupService {
 
     final List<Map<String, dynamic>> playlistJson = <Map<String, dynamic>>[];
     for (final PlaylistRow playlist in playlistRows) {
+      final List<String> tracks = playlist.isSmart
+          ? const <String>[]
+          : await _playlists.trackPaths(playlist.id);
       playlistJson.add(<String, dynamic>{
         'name': playlist.name,
         'description': playlist.description,
-        'tracks': await _playlists.trackPaths(playlist.id),
+        'isSmart': playlist.isSmart,
+        if (playlist.isSmart) 'smartRule': playlist.description,
+        'tracks': tracks,
       });
     }
 
@@ -240,6 +258,23 @@ class BackupService {
         AppLog.w(
           _tag,
           'Tipografía corrupta; se omite del respaldo',
+          error,
+          stack,
+        );
+      }
+    }
+
+    final String? studioRaw = settings[AppConstants.keyStudioPersonalization];
+    if (studioRaw != null && studioRaw.isNotEmpty) {
+      try {
+        final dynamic decoded = jsonDecode(studioRaw);
+        if (decoded is Map<String, dynamic>) {
+          themes['studio'] = decoded;
+        }
+      } catch (error, stack) {
+        AppLog.w(
+          _tag,
+          'Personalización Studio corrupta; se omite del respaldo',
           error,
           stack,
         );
@@ -426,26 +461,8 @@ class BackupService {
         eqCount++;
       }
 
-      // Playlists.
-      final List<dynamic> playlists =
-          (json['playlists'] as List<dynamic>?) ?? const <dynamic>[];
-      for (final dynamic raw in playlists.whereType<Map<String, dynamic>>()) {
-        final String name = (raw['name'] as String? ?? '').trim();
-        if (name.isEmpty) continue;
-        final int id = await _playlists.create(
-          name,
-          description: raw['description'] as String?,
-        );
-        final List<dynamic> paths =
-            (raw['tracks'] as List<dynamic>?) ?? const <dynamic>[];
-        for (final dynamic path in paths.whereType<String>()) {
-          final int? trackId = idByPath[path];
-          if (trackId != null) {
-            await _playlists.addTrack(id, trackId);
-          }
-        }
-        playlistCount++;
-      }
+      // Listas: normales con entradas en orden; inteligentes con su regla.
+      playlistCount = await _importPlaylists(json, idByPath, warnings);
 
       // Favoritos.
       final List<dynamic> favorites =
@@ -514,6 +531,124 @@ class BackupService {
     );
     AppLog.i(_tag, 'Respaldo importado: ${summary.total} elementos');
     return summary;
+  }
+
+  static String _playlistKey(String name) => name.trim().toLowerCase();
+
+  /// Restaura las listas del respaldo con la política "la existente gana".
+  ///
+  /// No lanza por datos incompletos o inválidos: cada lista problemática se
+  /// omite con un aviso y el resto del respaldo continúa. Las pistas cuya ruta
+  /// no esté en la biblioteca se omiten y se informan en [warnings].
+  Future<int> _importPlaylists(
+    Map<String, dynamic> json,
+    Map<String, int> idByPath,
+    List<String> warnings,
+  ) async {
+    final dynamic section = json['playlists'];
+    if (section == null) return 0;
+    if (section is! List<dynamic>) {
+      warnings.add('La sección de listas no es válida; se omitió');
+      return 0;
+    }
+
+    final Set<String> existingNames = (await _playlists.getAll())
+        .map((PlaylistRow row) => _playlistKey(row.name))
+        .toSet();
+    int count = 0;
+
+    for (final dynamic raw in section) {
+      if (raw is! Map<String, dynamic>) {
+        warnings.add('Se omitió una lista con formato inválido');
+        continue;
+      }
+      final dynamic rawName = raw['name'];
+      final String name = rawName is String ? rawName.trim() : '';
+      if (name.isEmpty) {
+        warnings.add('Se omitió una lista sin nombre');
+        continue;
+      }
+      final String key = _playlistKey(name);
+      if (existingNames.contains(key)) {
+        warnings.add('La lista "$name" ya existe; no se sobrescribió');
+        continue;
+      }
+
+      final dynamic rawDescription = raw['description'];
+      final String? description = rawDescription is String
+          ? rawDescription
+          : null;
+      final bool legacy = !raw.containsKey('isSmart');
+      final dynamic rawTracks = raw['tracks'];
+      final bool tracksEmptyOrAbsent =
+          rawTracks == null ||
+          (rawTracks is List<dynamic> && rawTracks.isEmpty);
+
+      bool isSmart = raw['isSmart'] == true;
+      String? ruleName;
+      if (isSmart) {
+        final dynamic rawRule = raw['smartRule'] ?? description;
+        final String candidate = rawRule is String ? rawRule.trim() : '';
+        ruleName = SmartPlaylistRule.fromName(candidate)?.name;
+        if (ruleName == null) {
+          warnings.add(
+            'La lista inteligente "$name" tiene una regla desconocida; se omitió',
+          );
+          continue;
+        }
+      } else if (legacy && tracksEmptyOrAbsent) {
+        // Respaldos v1/v2: una lista inteligente se exportaba como normal, con
+        // la regla en `description` y sin pistas. Se recupera como inteligente.
+        final SmartPlaylistRule? rule = SmartPlaylistRule.fromName(
+          description?.trim() ?? '',
+        );
+        if (rule != null) {
+          isSmart = true;
+          ruleName = rule.name;
+        }
+      }
+
+      if (isSmart) {
+        await _playlists.createSmart(name, ruleName!);
+        existingNames.add(key);
+        count++;
+        continue;
+      }
+
+      final int id = await _playlists.create(name, description: description);
+      existingNames.add(key);
+      final List<int> trackIds = <int>[];
+      int missing = 0;
+      if (rawTracks is List<dynamic>) {
+        for (final dynamic rawPath in rawTracks) {
+          if (rawPath is! String) {
+            missing++;
+            continue;
+          }
+          final int? trackId = idByPath[rawPath];
+          if (trackId == null) {
+            missing++;
+          } else {
+            trackIds.add(trackId);
+          }
+        }
+      } else if (rawTracks != null) {
+        warnings.add(
+          'Las pistas de la lista "$name" no son válidas; se omitieron',
+        );
+      }
+      if (trackIds.isNotEmpty) {
+        // Conserva el contenido y el orden tal cual, incluidas las repetidas.
+        await _playlists.addTracks(id, trackIds, skipDuplicates: false);
+      }
+      if (missing > 0) {
+        warnings.add(
+          'La lista "$name" tiene $missing pista(s) no encontrada(s) en la biblioteca',
+        );
+      }
+      count++;
+    }
+    return count;
   }
 
   /// Importa temas validando cada JSON. Los modelos ya hacen clamp/fallback,
@@ -593,6 +728,40 @@ class BackupService {
           ).toJson(),
         ),
       );
+    }
+
+    // Studio personalization (versioned, per-platform). Imported as-is after
+    // structural validation; legacy keys above remain as compatibility fallback.
+    final bool hasStudioPayload =
+        themes.containsKey('studio') ||
+        settings.containsKey(AppConstants.keyStudioPersonalization);
+    await apply(
+      AppConstants.keyStudioPersonalization,
+      themes['studio'] ?? settings[AppConstants.keyStudioPersonalization],
+      (dynamic raw) async {
+        final Map<String, dynamic> map = objectOf(raw);
+        final Object? platforms = map['platforms'];
+        if (platforms != null && platforms is! Map) {
+          throw const FormatException('studio.platforms inválido');
+        }
+        return jsonEncode(map);
+      },
+    );
+
+    // Legacy-only backup: no studio payload, but legacy theme keys were present.
+    // Drop stale studio blob so the app remigrates imported legacy keys into the
+    // current platform on next load.
+    if (!hasStudioPayload) {
+      final bool hasLegacyThemeData =
+          themes['config'] != null ||
+          themes['profiles'] != null ||
+          themes['typography'] != null ||
+          compact.isNotEmpty ||
+          settings[AppConstants.keyThemeConfig] != null ||
+          settings[AppConstants.keyTypography] != null;
+      if (hasLegacyThemeData) {
+        await _settings.remove(AppConstants.keyStudioPersonalization);
+      }
     }
 
     return count;

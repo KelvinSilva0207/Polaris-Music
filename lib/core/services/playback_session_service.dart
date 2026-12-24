@@ -109,10 +109,19 @@ class PlaybackSessionService {
 
   /// Serializa las escrituras para que un guardado reciente no sea sobrescrito
   /// por uno anterior que todavía estaba esperando en Drift.
+  /// La escritura no notifica: `PlayerController` guarda cada pocos segundos y
+  /// la notificación hacía que los oyentes globales de `SettingsService`
+  /// (selector de salida de audio, pantallas que observan las preferencias)
+  /// reaccionaran a un cambio que no toca su configuración. La sesión se lee
+  /// bajo demanda con [current], así que ningún consumidor necesita el aviso.
   Future<void> save(PlaybackSession session) {
     final String raw = jsonEncode(session.toJson());
     _pending = _pending.then(
-      (_) => _settings.setString(AppConstants.keyPlaybackSession, raw),
+      (_) => _settings.setString(
+        AppConstants.keyPlaybackSession,
+        raw,
+        notify: false,
+      ),
     );
     return _pending;
   }

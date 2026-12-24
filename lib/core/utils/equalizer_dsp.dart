@@ -15,12 +15,27 @@ import 'frequency_response.dart';
 /// [pure] corta la cadena antes de cualquier filtro, incluido el limitador: es
 /// un bypass temporal, no un borrado de la configuración.
 ///
+/// Protección anti-clip y límites reales:
+/// * Con bandas, filtros paramétricos o sub-armónico, la atenuación automática
+///   estima la respuesta RBJ a 48 kHz (rejilla más frecuencias exactas), añade
+///   1 dB de margen y se limita a 24 dB; después va un `alimiter` de pico de
+///   muestra (0.89) al final de la cadena.
+/// * El preamp positivo sin filtros no se compensa (se respeta la ganancia
+///   pedida), pero sí recibe el limitador final. El preamp negativo solo
+///   atenúa y no lleva limitador.
+/// * No modela el volumen posterior de mpv (ReplayGain o volumen de la app,
+///   limitado a 100 %), no mide picos reales de la pista ni picos entre
+///   muestras; el limitador de muestra no es un limitador de pico real.
+///
 /// Es una función pura (sin FFI ni Flutter) para poder probarla sin audio.
 class EqualizerDsp {
   EqualizerDsp._();
 
   /// Ganancia mínima audible para incluir un filtro en la cadena.
   static const double _epsilon = 0.05;
+
+  /// Limitador final de pico de muestra; `level=0` evita realce automático.
+  static const String _limiter = 'alimiter=limit=0.89:level=0';
 
   /// Frecuencia interna a la que se desplaza la rama sub-armónica.
   ///
@@ -85,12 +100,21 @@ class EqualizerDsp {
       }
     }
 
-    // Solo el preamplificador no cuenta como procesamiento: se aplica tal cual
-    // y no se le añade limitador (coste CPU innecesario).
     final bool hasProcessing = chain.isNotEmpty;
-    if (!hasProcessing && clampedPreamp.abs() < _epsilon) return '';
+    // Sin bandas ni filtros solo queda el preamp. Si es negativo, atenúa y no
+    // necesita limitador. Si es positivo, puede superar 0 dBFS: se conserva la
+    // ganancia pedida (no se cancela como con las bandas) y se acota el pico
+    // con el mismo limitador final.
+    if (!hasProcessing) {
+      if (clampedPreamp.abs() < _epsilon) return '';
+      final String preamp = 'volume=${_format(clampedPreamp)}dB';
+      if (antiClip && clampedPreamp > 0) {
+        return 'lavfi=[$preamp,$_limiter]';
+      }
+      return 'lavfi=[$preamp]';
+    }
 
-    if (hasProcessing && antiClip) {
+    if (antiClip) {
       final double autoDb = antiClipGainDb(
         gains: safeGains,
         frequencies: hz,
@@ -104,7 +128,7 @@ class EqualizerDsp {
         chain.insert(0, 'volume=${_format(totalPreamp)}dB');
       }
       // Un único limitador para toda la cadena (incluida la rama sub-armónica).
-      chain.add('alimiter=limit=0.89:level=0');
+      chain.add(_limiter);
     } else if (clampedPreamp.abs() >= _epsilon) {
       chain.insert(0, 'volume=${_format(clampedPreamp)}dB');
     }
@@ -119,7 +143,13 @@ class EqualizerDsp {
   /// sub-armónico (`asetrate`, `atempo`, `alimiter`, ...). mpv no avisa al
   /// asignar `af`: falla al abrir la siguiente pista. Tener el plan completo
   /// aquí permite retirar primero la rama opcional y, si aun así falla, dejar
-  /// el ecualizador basic funcionando antes que silenciar la música.
+  /// el ecualizador funcionando antes que silenciar la música.
+  ///
+  /// Seguridad: cuando el limitador no está disponible no se ofrece ningún
+  /// candidato que mantenga ganancia positiva sin protección. En ese caso se
+  /// degrada a una variante sin refuerzo positivo (recortes/preamp no positivo)
+  /// y, como último recurso, a cadena vacía. La configuración del usuario no
+  /// cambia; solo cambia la cadena aplicada temporalmente.
   static List<String> buildFilterCandidates({
     required bool enabled,
     required List<double> gains,
@@ -134,38 +164,83 @@ class EqualizerDsp {
     final List<String> candidates = <String>[];
 
     void add(String? value) {
-      if (value == null || value.isEmpty || candidates.contains(value)) return;
+      if (value == null || candidates.contains(value)) return;
       candidates.add(value);
     }
 
     String build({
+      required List<double> gainsValue,
+      required double preampValue,
+      required List<ParametricFilter> filtersValue,
       required SubHarmonicSettings subSetting,
       required bool limiter,
     }) => buildFilter(
       enabled: enabled,
-      gains: gains,
+      gains: gainsValue,
       frequencies: frequencies,
-      preampDb: preampDb,
+      preampDb: preampValue,
       mode: mode,
-      filters: filters,
+      filters: filtersValue,
       sub: subSetting,
       pure: pure,
       antiClip: limiter,
     );
 
-    add(build(subSetting: sub, limiter: antiClip));
+    add(
+      build(
+        gainsValue: gains,
+        preampValue: preampDb,
+        filtersValue: filters,
+        subSetting: sub,
+        limiter: antiClip,
+      ),
+    );
     if (sub.enabled) {
-      add(build(subSetting: sub.copyWith(enabled: false), limiter: antiClip));
+      add(
+        build(
+          gainsValue: gains,
+          preampValue: preampDb,
+          filtersValue: filters,
+          subSetting: sub.copyWith(enabled: false),
+          limiter: antiClip,
+        ),
+      );
     }
     if (antiClip) {
-      add(build(subSetting: sub, limiter: false));
-      if (sub.enabled) {
-        add(build(subSetting: sub.copyWith(enabled: false), limiter: false));
-      }
+      // Fallback seguro: sin limitador no se permite ninguna ganancia positiva.
+      // Se conservan recortes y preamp no positivo; el sub-armónico se desactiva
+      // porque añade refuerzo.
+      final List<double> safeGains = gains
+          .map((double gain) => gain > 0 ? 0.0 : gain)
+          .toList(growable: false);
+      final double safePreamp = preampDb > 0 ? 0.0 : preampDb;
+      final List<ParametricFilter> safeFilters = filters
+          .map((ParametricFilter filter) {
+            if (!filter.enabled) return filter;
+            switch (filter.type) {
+              case ParametricFilterType.peaking:
+              case ParametricFilterType.lowShelf:
+              case ParametricFilterType.highShelf:
+                return filter.gainDb > 0 ? filter.copyWith(gainDb: 0) : filter;
+              case ParametricFilterType.lowpass:
+              case ParametricFilterType.highpass:
+                return filter;
+            }
+          })
+          .toList(growable: false);
+      add(
+        build(
+          gainsValue: safeGains,
+          preampValue: safePreamp,
+          filtersValue: safeFilters,
+          subSetting: sub.copyWith(enabled: false, mix: 0),
+          limiter: false,
+        ),
+      );
     }
-    // Último recurso: silenciar el DSP antes que dejar mpv rechazando la
-    // cadena en cada canción. `''` siempre cierra el plan.
-    candidates.add('');
+    // Último recurso: cadena vacía (bypass de DSP) antes que dejar mpv
+    // rechazando la cadena o aplicar refuerzo sin protección.
+    add('');
     return List<String>.unmodifiable(candidates);
   }
 
@@ -175,6 +250,10 @@ class EqualizerDsp {
   /// Se calcula sobre la respuesta RBJ de los mismos biquads que se envían a
   /// mpv, más el refuerzo estimado del sub-armónico. Es una operación pura y
   /// barata: se ejecuta al cambiar un filtro, nunca por muestra de audio.
+  ///
+  /// Es una estimación determinista, no una medida: la respuesta se satura a
+  /// ±24 dB, la atenuación automática se limita a 24 dB y no se modelan picos
+  /// reales, picos entre muestras ni la dinámica del limitador.
   static double antiClipGainDb({
     required List<double> gains,
     List<double>? frequencies,
@@ -197,7 +276,9 @@ class EqualizerDsp {
         FrequencyResponse.peakDb(config, includePreamp: true) + subBoostDb;
     // Sin pico positivo no hay nada que compensar: el margen solo se aplica
     // cuando la curva realmente puede empujar la señal por encima de 0 dBFS.
-    final double needed = peak <= 0
+    // La tolerancia evita que el redondeo de un pico exactamente en 0 dB
+    // active 1 dB de margen innecesario (p. ej. preamp -12 con banda +12).
+    final double needed = peak <= 0.01
         ? 0
         : (peak + headroomDb).clamp(0, AppConstants.antiClipMaxAttenuationDb);
     return -needed.toDouble();

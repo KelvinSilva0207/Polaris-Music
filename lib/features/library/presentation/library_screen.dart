@@ -16,6 +16,7 @@ import '../../../core/utils/formatters.dart';
 import '../../../shared/widgets/directional_transitions.dart';
 import '../../../shared/widgets/motion_scope.dart';
 import '../data/library_scanner.dart';
+import '../data/playlist_service.dart';
 import '../domain/library_folder.dart';
 import '../domain/library_sort.dart';
 import '../domain/library_view.dart';
@@ -420,12 +421,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final String? path = picked.isEmpty ? null : picked.first.path;
     if (path == null || !mounted) return;
     try {
-      final int count = await ref.read(playlistServiceProvider).importM3u(path);
+      final M3uImportResult result = await ref
+          .read(playlistServiceProvider)
+          .importM3u(path);
       if (!mounted) return;
+      final List<String> parts = <String>[];
+      if (result.imported > 0) {
+        parts.add('Importadas ${result.imported} pistas');
+      }
+      if (result.missing > 0) {
+        parts.add('${result.missing} no encontradas');
+      }
+      if (result.ambiguous > 0) {
+        parts.add('${result.ambiguous} ambiguas');
+      }
+      if (result.skipped > 0) {
+        parts.add('${result.skipped} omitidas');
+      }
       _snack(
-        count == 0
+        parts.isEmpty
             ? 'No se encontraron pistas indexadas en ese M3U'
-            : 'Importadas $count pistas',
+            : parts.join(' · '),
       );
     } catch (error) {
       if (mounted) _snack('No se pudo importar: $error');

@@ -183,7 +183,9 @@ class _TrayVolume extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final double volume = ref.watch(
-      playerControllerProvider.select((PlayerUiState s) => s.playback.volume),
+      playerControllerProvider.select(
+        (PlayerUiState s) => s.playback.baseVolume,
+      ),
     );
     final PlayerController controller = ref.read(
       playerControllerProvider.notifier,

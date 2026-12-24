@@ -4,26 +4,31 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../constants/app_constants.dart';
-import '../di/service_locator.dart';
 import '../services/settings_service.dart';
+import '../studio/studio_personalization_service.dart';
+import '../studio/studio_platform.dart';
 import '../theme/compact_style_config.dart';
-import '../utils/logger.dart';
+import 'app_providers.dart';
 
 /// Persiste y expone un diseño distinto para cada superficie compacta.
-///
-/// Cada estilo vive en su propia clave de `settings`, así cambiar la isla no
-/// altera el mini-reproductor ni el reproductor principal.
+/// Polaris Studio: aislado por plataforma (android/windows).
 class CompactStyleController
     extends StateNotifier<Map<CompactSurface, CompactStyleConfig>> {
-  CompactStyleController(this._settings)
-    : super(<CompactSurface, CompactStyleConfig>{
-        for (final CompactSurface surface in CompactSurface.values)
-          surface: _read(_settings, surface),
-      });
-
-  static const String _tag = 'CompactStyle';
+  CompactStyleController(this._settings, this._studio)
+    : super(_readAll(_studio));
 
   final SettingsService _settings;
+  final StudioPersonalizationService _studio;
+
+  static Map<CompactSurface, CompactStyleConfig> _readAll(
+    StudioPersonalizationService studio,
+  ) {
+    final profile = studio.currentProfileOrDefaults();
+    return <CompactSurface, CompactStyleConfig>{
+      for (final CompactSurface surface in CompactSurface.values)
+        surface: profile.compactStyleFor(surface),
+    };
+  }
 
   String keyFor(CompactSurface surface) => switch (surface) {
     CompactSurface.island => AppConstants.keyCompactIslandStyle,
@@ -36,100 +41,88 @@ class CompactStyleController
       state[surface] ?? CompactStyleConfig.defaultsFor(surface);
 
   Future<void> update(CompactSurface surface, CompactStyleConfig style) async {
+    if (styleOf(surface) == style) return;
     state = <CompactSurface, CompactStyleConfig>{...state, surface: style};
+
+    final StudioPlatform? platform = _studio.resolveCurrentPlatform();
+    if (platform != null) {
+      final profile = _studio.profileFor(platform);
+      final Map<CompactSurface, CompactStyleConfig> compact =
+          <CompactSurface, CompactStyleConfig>{
+            ...profile.compactStyles,
+            surface: style,
+          };
+      await _studio.saveProfile(
+        platform,
+        profile.copyWith(compactStyles: compact),
+      );
+    }
+    // Clave legacy por superficie: la conservan backups y código anterior.
     await _settings.setString(keyFor(surface), jsonEncode(style.toJson()));
   }
+
+  Future<void> updateWith(
+    CompactSurface surface,
+    CompactStyleConfig Function(CompactStyleConfig current) transform,
+  ) => update(surface, transform(styleOf(surface)));
 
   Future<void> reset(CompactSurface surface) =>
       update(surface, CompactStyleConfig.defaultsFor(surface));
 
   Future<void> setAccent(CompactSurface surface, Color? color) =>
-      update(surface, styleOf(surface).copyWith(accent: color));
+      updateWith(surface, (s) => s.copyWith(accent: color));
 
   Future<void> setBackground(CompactSurface surface, Color? color) =>
-      update(surface, styleOf(surface).copyWith(background: color));
+      updateWith(surface, (s) => s.copyWith(background: color));
 
   /// `null` vuelve a usar el acento de esta superficie.
   Future<void> setProgressColor(CompactSurface surface, Color? color) =>
-      update(surface, styleOf(surface).copyWith(progressColor: color));
+      updateWith(surface, (s) => s.copyWith(progressColor: color));
 
   Future<void> setVolumeColor(CompactSurface surface, Color? color) =>
-      update(surface, styleOf(surface).copyWith(volumeColor: color));
+      updateWith(surface, (s) => s.copyWith(volumeColor: color));
 
   Future<void> setCardStyle(CompactSurface surface, CardStyle style) =>
-      update(surface, styleOf(surface).copyWith(cardStyle: style));
+      updateWith(surface, (s) => s.copyWith(cardStyle: style));
 
   /// `null` vuelve a usar la forma de carátula global.
   Future<void> setArtworkShape(CompactSurface surface, ArtworkShape? shape) =>
-      update(surface, styleOf(surface).copyWith(artworkShape: shape));
+      updateWith(surface, (s) => s.copyWith(artworkShape: shape));
 
-  Future<void> setCornerRadius(CompactSurface surface, double value) => update(
-    surface,
-    styleOf(surface).copyWith(cornerRadius: value.clamp(8, 56)),
-  );
+  Future<void> setCornerRadius(CompactSurface surface, double value) =>
+      updateWith(surface, (s) => s.copyWith(cornerRadius: value.clamp(8, 56)));
 
-  Future<void> setOpacity(CompactSurface surface, double value) => update(
-    surface,
-    styleOf(surface).copyWith(opacity: value.clamp(0.35, 1.0)),
-  );
+  Future<void> setOpacity(CompactSurface surface, double value) =>
+      updateWith(surface, (s) => s.copyWith(opacity: value.clamp(0.35, 1.0)));
 
   Future<void> setBlur(CompactSurface surface, double value) =>
-      update(surface, styleOf(surface).copyWith(blur: value.clamp(0, 32)));
+      updateWith(surface, (s) => s.copyWith(blur: value.clamp(0, 32)));
 
   Future<void> setGlow(CompactSurface surface, bool value) =>
-      update(surface, styleOf(surface).copyWith(glow: value));
+      updateWith(surface, (s) => s.copyWith(glow: value));
 
   /// `null` vuelve a heredar la tipografía global.
   Future<void> setFontFamily(CompactSurface surface, String? familyId) =>
-      update(surface, styleOf(surface).copyWith(fontFamilyId: familyId));
+      updateWith(surface, (s) => s.copyWith(fontFamilyId: familyId));
 
   /// `null` vuelve a heredar la escala global.
-  Future<void> setFontScale(CompactSurface surface, double? scale) => update(
-    surface,
-    styleOf(surface).copyWith(fontScale: scale?.clamp(0.8, 1.4).toDouble()),
-  );
+  Future<void> setFontScale(CompactSurface surface, double? scale) =>
+      updateWith(
+        surface,
+        (s) => s.copyWith(fontScale: scale?.clamp(0.8, 1.4).toDouble()),
+      );
 
   Future<void> setAutoHide(CompactSurface surface, bool value) =>
-      update(surface, styleOf(surface).copyWith(autoHide: value));
+      updateWith(surface, (s) => s.copyWith(autoHide: value));
 
-  Future<void> setAutoHideSeconds(CompactSurface surface, int value) => update(
-    surface,
-    styleOf(surface).copyWith(autoHideSeconds: value.clamp(2, 60)),
-  );
+  Future<void> setAutoHideSeconds(CompactSurface surface, int value) =>
+      updateWith(
+        surface,
+        (s) => s.copyWith(autoHideSeconds: value.clamp(2, 60)),
+      );
 
   Future<void> setIslandPeekEdge(CompactSurface surface, IslandPeekEdge edge) =>
-      update(surface, styleOf(surface).copyWith(islandPeekEdge: edge));
-
-  static CompactStyleConfig _read(
-    SettingsService settings,
-    CompactSurface surface,
-  ) {
-    final String key = switch (surface) {
-      CompactSurface.island => AppConstants.keyCompactIslandStyle,
-      CompactSurface.mini => AppConstants.keyCompactMiniStyle,
-      CompactSurface.phone => AppConstants.keyCompactPhoneStyle,
-      CompactSurface.player => AppConstants.keyCompactPlayerStyle,
-    };
-    final String? raw = settings.getString(key);
-    if (raw != null && raw.isNotEmpty) {
-      try {
-        final Object? decoded = jsonDecode(raw);
-        if (decoded is Map<Object?, Object?>) {
-          return CompactStyleConfig.fromJson(
-            decoded.cast<String, Object?>(),
-            surface: surface,
-          );
-        }
-      } catch (error) {
-        AppLog.w(
-          _tag,
-          'Estilo de ${surface.name} inválido; se usan valores base',
-          error,
-        );
-      }
-    }
-    return CompactStyleConfig.defaultsFor(surface);
-  }
+      updateWith(surface, (s) => s.copyWith(islandPeekEdge: edge));
 }
 
 final StateNotifierProvider<
@@ -141,7 +134,10 @@ compactStylesProvider =
       CompactStyleController,
       Map<CompactSurface, CompactStyleConfig>
     >((Ref ref) {
-      return CompactStyleController(sl<SettingsService>());
+      return CompactStyleController(
+        ref.watch(settingsServiceProvider),
+        ref.watch(studioPersonalizationServiceProvider),
+      );
     });
 
 /// Atajo usado por las vistas y el editor de ajustes.

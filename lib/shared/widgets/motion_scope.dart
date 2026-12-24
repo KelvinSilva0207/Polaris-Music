@@ -4,6 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/motion_provider.dart';
 import '../../core/theme/motion_config.dart';
+import 'motion_scope_context.dart';
+
+export 'motion_scope_context.dart';
 
 /// Aplica la configuración de movimiento a todo el árbol de la aplicación.
 ///
@@ -98,7 +101,7 @@ class _MotionScopeState extends ConsumerState<MotionScope> {
 
     return ProviderScope(
       overrides: <Override>[motionConfigProvider.overrideWithValue(effective)],
-      child: _MotionInherited(
+      child: MotionScopeData(
         config: effective,
         child: MediaQuery(
           data: media.copyWith(disableAnimations: disableImplicit),
@@ -107,36 +110,4 @@ class _MotionScopeState extends ConsumerState<MotionScope> {
       ),
     );
   }
-}
-
-class _MotionInherited extends InheritedWidget {
-  const _MotionInherited({required this.config, required super.child});
-
-  final MotionConfig config;
-
-  static MotionConfig of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_MotionInherited>()?.config ??
-      MotionConfig.defaults;
-
-  @override
-  bool updateShouldNotify(_MotionInherited oldWidget) =>
-      oldWidget.config != config;
-}
-
-/// Configuración de movimiento vigente en este contexto.
-extension MotionContext on BuildContext {
-  MotionConfig get motion => _MotionInherited.of(this);
-}
-
-/// Comprobación única para animaciones que deben detenerse en pausa,
-/// minimizado, pestaña oculta o cuando el sistema pide reducir movimiento.
-extension MotionGate on BuildContext {
-  bool motionAllowed(MotionCategory category) =>
-      motion.enabled(category) &&
-      // ignore: deprecated_member_use
-      TickerMode.of(this) &&
-      !MediaQuery.of(this).disableAnimations;
-
-  bool ambientMotionAllowed({required bool playing}) =>
-      playing && motionAllowed(MotionCategory.ambient);
 }

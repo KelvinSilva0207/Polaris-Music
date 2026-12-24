@@ -26,6 +26,22 @@ del usuario.
 
 ---
 
+## Documentación técnica vigente
+
+Este README resume la visión y el historial de fases. La referencia verificada
+contra código, pruebas y Git es:
+
+- [`POLARIS_MUSIC_ROADMAP.md`](POLARIS_MUSIC_ROADMAP.md): prioridades y deuda.
+- [`POLARIS_MUSIC_ARCHITECTURE.md`](POLARIS_MUSIC_ARCHITECTURE.md): capas, arranque y datos.
+- [`POLARIS_MUSIC_AUDIO_ENGINE.md`](POLARIS_MUSIC_AUDIO_ENGINE.md): motor, DSP y límites.
+- [`POLARIS_MUSIC_DESIGN_SYSTEM.md`](POLARIS_MUSIC_DESIGN_SYSTEM.md): temas, tokens y movimiento.
+- [`POLARIS_MUSIC_STATUS.md`](POLARIS_MUSIC_STATUS.md): matriz de estado y validación.
+
+Si una afirmación de este README contradice esos documentos o el código, prevalecen
+los documentos temáticos y el código.
+
+---
+
 ## Fases
 
 ### Fase 1 — Núcleo reproducible ✅

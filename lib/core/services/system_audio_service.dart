@@ -141,7 +141,9 @@ class SystemAudioService {
 
   void _onEngineState(PlaybackSnapshot snapshot) {
     if (!settings.pauseOnVolumeZero) return;
-    if (snapshot.playing && snapshot.volume <= 0.5) {
+    // Solo el volumen elegido por el usuario representa “volumen al 0 %”:
+    // ReplayGain o un fundido temporal no deben pausar la reproducción.
+    if (snapshot.playing && snapshot.baseVolume <= 0.5) {
       unawaited(_pause('volumen de la app al 0 %'));
     }
   }

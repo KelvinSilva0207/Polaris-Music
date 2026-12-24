@@ -47,6 +47,28 @@ class _MpvAudioFilterSink implements AudioFilterSink {
   Future<String> read() async => (await _player.getProperty('af')).toString();
 }
 
+/// Tipo de fallo de reproducción reconocido por el motor.
+///
+/// La taxonomía separa los fallos que pertenecen a la pista (apertura o
+/// decodificación) de los que pertenecen al entorno (salida de audio, memoria).
+/// Un error [unknown] nunca se presenta como archivo inválido.
+enum PlaybackErrorKind {
+  /// El archivo o la URL no se pudo abrir (inexistente, sin permisos).
+  open,
+
+  /// Fallo de red o HTTP de una fuente remota.
+  stream,
+
+  /// El contenedor o el códec no se puede decodificar.
+  decode,
+
+  /// Salida de audio, memoria u otro recurso del sistema.
+  infrastructure,
+
+  /// Sin firma conocida; no debe retenerse como pista inválida.
+  unknown,
+}
+
 /// Motor de reproducción basado en media_kit (libmpv).
 ///
 /// Es el único punto que conoce media_kit. La UI consume [states] y el resto de
@@ -77,6 +99,156 @@ class AudioEngineService implements AudioOutputEngine {
   /// Un archivo local debe existir y poder leerse; las pistas online no se tocan.
   static bool _isPlayable(Track track) => _isReadableLocalFile(track);
 
+  /// Clasificación de un error emitido por libmpv.
+  ///
+  /// El motor usa esta taxonomía para decidir si el fallo pertenece a la pista
+  /// (apertura o decodificación) o al entorno (salida de audio, memoria). Un
+  /// error sin firma conocida se deja como [PlaybackErrorKind.unknown]: nunca se
+  /// presenta como archivo inválido ni dispara reintentos.
+  static PlaybackErrorKind classifyPlaybackError(Object message) {
+    final String lower = message.toString().toLowerCase();
+
+    // Recursos del sistema: no son culpa del archivo y no deben retenerlo.
+    if (_infrastructureErrorSignatures.any(lower.contains)) {
+      return PlaybackErrorKind.infrastructure;
+    }
+    // Contenedor/códec ilegible, truncado o sin stream de audio.
+    if (_decodeErrorSignatures.any(lower.contains)) {
+      return PlaybackErrorKind.decode;
+    }
+    // Archivo inexistente, sin permisos o que mpv no pudo abrir. Se comprueba
+    // antes que las firmas de red para que una ruta local con palabras como
+    // "proxy" o "socket" no se confunda con un fallo remoto.
+    if (_openErrorSignatures.any(lower.contains)) {
+      return PlaybackErrorKind.open;
+    }
+    // Red/HTTP de una fuente remota. Aquí solo llegan fallos sin una frase de
+    // apertura clara (por ejemplo, "HTTP error 404" o "Connection refused").
+    if (_streamErrorSignatures.any(lower.contains) ||
+        _httpStatusPattern.hasMatch(lower)) {
+      return PlaybackErrorKind.stream;
+    }
+    return PlaybackErrorKind.unknown;
+  }
+
+  static const List<String> _infrastructureErrorSignatures = <String>[
+    'audio output',
+    'audio device',
+    'audio driver',
+    'no such device',
+    'device busy',
+    'ao:',
+    'wasapi',
+    'alsa',
+    'pulseaudio',
+    'pipewire',
+    'coreaudio',
+    'out of memory',
+    'not enough memory',
+    'memory allocation',
+    'failed to allocate',
+    'failed to create thread',
+    'too many open files',
+    'resource temporarily unavailable',
+  ];
+
+  static const List<String> _decodeErrorSignatures = <String>[
+    'failed to decode',
+    'decode error',
+    'decoding error',
+    'error decoding',
+    'error while decoding',
+    'could not decode',
+    'cannot decode',
+    'can not decode',
+    'decoder error',
+    'decoder failed',
+    'failed to initialize audio decoder',
+    'failed to initialize decoder',
+    'could not open codec',
+    'cannot open codec',
+    'can not open codec',
+    'failed to open codec',
+    'unknown codec',
+    'unsupported codec',
+    'codec not supported',
+    'no decoder',
+    'could not find codec',
+    'failed to recognize file format',
+    'unrecognized file format',
+    'unknown file format',
+    'unsupported format',
+    'invalid data found',
+    'moov atom not found',
+    'corrupt',
+    'truncated',
+    'malformed',
+    'invalid packet',
+    'invalid sample',
+    'failed to read frame',
+    'no audio stream',
+    'does not contain any stream',
+    'no audio data',
+  ];
+
+  static const List<String> _streamErrorSignatures = <String>[
+    'googlevideo',
+    'https://',
+    'http://',
+    'http error',
+    'http status',
+    'status code',
+    '403 forbidden',
+    '404 not found',
+    '410 gone',
+    '429 too many requests',
+    '500 internal server error',
+    '502 bad gateway',
+    '503 service unavailable',
+    '504 gateway timeout',
+    'connection refused',
+    'connection reset',
+    'connection aborted',
+    'network is unreachable',
+    'network error',
+    'network unreachable',
+    'timed out',
+    'timeout',
+    'certificate',
+    'tls',
+    'ssl',
+    'socket',
+    'dns',
+    'proxy',
+    'stream error',
+  ];
+
+  static const List<String> _openErrorSignatures = <String>[
+    'failed to open',
+    'cannot open',
+    'can not open',
+    'could not open',
+    'error opening',
+    'failed to load',
+    'no such file',
+    'file not found',
+    'does not exist',
+    'permission denied',
+    'access denied',
+    'operation not permitted',
+    'is a directory',
+    'not readable',
+    'failed to read',
+  ];
+
+  /// Códigos HTTP que mpv suele incluir al fallar una URL remota. Se exige un
+  /// contexto HTTP/status para no confundir números dentro de una ruta local
+  /// (por ejemplo, `Track 404.mp3`) con una respuesta del servidor.
+  static final RegExp _httpStatusPattern = RegExp(
+    r'(?:http|https|status|status code|code|response|server)'
+    r'[^0-9]{0,20}\b[45]\d\d\b',
+  );
+
   /// Convierte un error de libmpv en un mensaje breve y sin URLs.
   ///
   /// mpv incluye la URL completa de googlevideo en `Failed to open ...`; eso no
@@ -89,11 +261,20 @@ class AudioEngineService implements AudioOutputEngine {
   }) {
     final String raw = message.toString().trim();
     final String source = sourceLabel ?? 'este servicio';
-    if (_isOpenFailure(raw)) {
+    final PlaybackErrorKind kind = classifyPlaybackError(raw);
+    if (kind == PlaybackErrorKind.open || kind == PlaybackErrorKind.stream) {
       return exhausted
           ? 'No se pudo abrir el audio de $source. No hay más fuentes '
                 'disponibles.'
           : 'No se pudo abrir el audio de $source. Reintentando…';
+    }
+    if (kind == PlaybackErrorKind.decode) {
+      return 'No se pudo reproducir esta pista: el audio está dañado o usa '
+          'un formato no compatible.';
+    }
+    if (kind == PlaybackErrorKind.infrastructure) {
+      return 'No se pudo iniciar la salida de audio. Revisa el dispositivo '
+          'de sonido e inténtalo de nuevo.';
     }
     // Si el mensaje trae una URL entremezclada, la quitamos antes de truncar.
     final String cleaned = raw
@@ -107,20 +288,6 @@ class AudioEngineService implements AudioOutputEngine {
     return cleaned.length <= max
         ? cleaned
         : '${cleaned.substring(0, max - 1)}…';
-  }
-
-  /// Errores que implican que mpv no pudo abrir la URL (no avisos de decodificación).
-  static bool _isOpenFailure(String raw) {
-    final String lower = raw.toLowerCase();
-    return lower.contains('failed to open') ||
-        lower.contains('googlevideo') ||
-        lower.contains('http') ||
-        lower.contains('403') ||
-        lower.contains('404') ||
-        lower.contains('410') ||
-        lower.contains('permission denied') ||
-        lower.contains('cannot open') ||
-        lower.contains('can not open');
   }
 
   /// mpv precarga el `.lrc` hermano como subtítulo externo (`sub-auto=exact`).
@@ -274,11 +441,14 @@ class AudioEngineService implements AudioOutputEngine {
 
   AudioEngineService({
     Player? player,
+    Player Function()? createPlayer,
     this.isBackgrounded,
     this.refreshLocalAccess,
     this.refreshStream,
     this.filterSink,
-  }) : _player = player ?? _createPlayer();
+    this.deckFilterSink,
+  }) : _player = player ?? _createPlayer(),
+       _createDeck = createPlayer ?? _createPlayer;
 
   static const String _tag = 'AudioEngine';
 
@@ -295,6 +465,16 @@ class AudioEngineService implements AudioOutputEngine {
   /// Inyectado solo en pruebas; en producción se usa el deck nativo.
   final AudioFilterSink? filterSink;
 
+  /// Resuelve el sumidero `af` de cualquier deck (principal o entrante).
+  ///
+  /// En producción es `null` y se usa `NativePlayer.setProperty('af', ...)`.
+  /// En pruebas permite observar y sincronizar ambos decks sin abrir libmpv.
+  final AudioFilterSink Function(Player deck)? deckFilterSink;
+
+  /// Fábrica del deck secundario del crossfade. En producción crea un `Player`
+  /// nativo; las pruebas inyectan decks controlables sin abrir libmpv.
+  final Player Function() _createDeck;
+
   /// Deck principal. No es `final` porque al terminar un crossfade se intercambia
   /// con el deck entrante; el handler `_onPlaylistChanged` no se modifica.
   Player _player;
@@ -309,22 +489,51 @@ class AudioEngineService implements AudioOutputEngine {
   Player? _fadePlayer;
   Timer? _crossfadeTimer;
   StreamSubscription<Duration>? _crossfadePositionSub;
+
+  /// Errores del deck entrante. Solo vive durante la transición: se cancela al
+  /// relevar o al abortar para no duplicar el handler del deck principal.
+  StreamSubscription<String>? _crossfadeErrorSub;
+
+  /// Pista que ya falló al prepararse como deck entrante. Evita que el último
+  /// tramo de la pista actual reintente el fundido una y otra vez; se limpia al
+  /// cambiar de pista o cuando el usuario elige explícitamente otra.
+  String? _crossfadeFailedKey;
+
   bool _crossfading = false;
   bool _disposed = false;
   bool _awaitingShuffleEvent = false;
   int _crossfadeMs = 0;
   double _crossfadeGain = 1;
 
+  /// Generación del crossfade. Cada inicio y cada cancelación la incrementan:
+  /// un callback o un `await` de una transición antigua queda invalidado y no
+  /// puede promover el deck entrante ni reanudar la reproducción.
+  int _crossfadeEpoch = 0;
+
   /// Offsets de recorte de silencio aplicados a cada `Media` (0 = desactivado).
   Duration _trimStart = Duration.zero;
   Duration _trimEnd = Duration.zero;
+
+  /// Generación de la reapertura por Silence Trim. Cada cambio invalida la
+  /// restauración de posiciones de configuraciones anteriores.
+  int _trimConfigEpoch = 0;
+
+  /// Última posición lógica pedida por el usuario y su generación. Si un seek
+  /// llega mientras la reapertura por recorte está en curso, se restaura esa
+  /// intención nueva en lugar de la posición capturada al empezar.
+  int _seekEpoch = 0;
+  Duration? _lastRequestedSeek;
+
+  /// Generación del transporte (play/pause/stop). Permite respetar una pausa o
+  /// reanudación pulsada durante la reapertura.
+  int _transportEpoch = 0;
 
   final StreamController<PlaybackSnapshot> _states =
       StreamController<PlaybackSnapshot>.broadcast();
   final List<StreamSubscription<dynamic>> _subscriptions =
       <StreamSubscription<dynamic>>[];
 
-  PlaybackSnapshot _state = const PlaybackSnapshot(volume: 50);
+  PlaybackSnapshot _state = const PlaybackSnapshot(volume: 50, baseVolume: 50);
   double _baseVolume = 0.5;
 
   /// Multiplicador temporal aplicado por el temporizador de sueño.
@@ -332,7 +541,17 @@ class AudioEngineService implements AudioOutputEngine {
   /// No altera [_baseVolume]: al cancelar el temporizador el volumen del usuario
   /// se recupera exactamente como estaba.
   double _fadeFactor = 1;
+
+  /// Tono relativo vigente (mpv `pitch`). No forma parte de [PlaybackSnapshot],
+  /// así que se replica explícitamente en el deck entrante del crossfade.
+  double _pitch = 1;
   bool _replayGainEnabled = true;
+  ReplayGainMode _replayGainMode = ReplayGainMode.track;
+
+  /// Pista y avance del crossfade vigente para aplicar ReplayGain al deck
+  /// entrante con sus propias etiquetas.
+  Track? _crossfadeTrack;
+  double _crossfadeProgress = 0;
   int _openEpoch = 0;
   bool _initialized = false;
 
@@ -447,6 +666,10 @@ class AudioEngineService implements AudioOutputEngine {
     }
   }
 
+  /// `true` cuando el deck entrante no confirmó el último `af` durante el
+  /// fundido (fallo al escribir). Se reaplica al relevar el deck.
+  bool _fadeFilterDirty = false;
+
   /// `true` cuando libmpv está disponible y acepta filtros de audio.
   ///
   /// En Windows y Android `media_kit` usa [NativePlayer]; en web no hay DSP.
@@ -469,6 +692,7 @@ class AudioEngineService implements AudioOutputEngine {
     _audioFilterPlan = List<String>.unmodifiable(plan);
     _audioFilterStep = 0;
     _lastFilterFailure = null;
+    _fadeFilterDirty = false;
     _audioFilterDegraded.value = false;
     // Modo puro llega como cadena vacía: no hay nada que reintentar. Si el
     // reproductor aún no está listo, la cadena se aplica en initialize/open.
@@ -478,12 +702,26 @@ class AudioEngineService implements AudioOutputEngine {
   }
 
   bool get _canApplyAudioFilter =>
-      _initialized &&
-      !_disposed &&
-      (filterSink != null || _player.platform is NativePlayer);
+      _initialized && !_disposed && _filterSinkFor(_player) != null;
 
-  AudioFilterSink _sink() =>
-      filterSink ?? _MpvAudioFilterSink(_player.platform as NativePlayer);
+  /// Resuelve el sumidero `af` de un deck concreto.
+  ///
+  /// Orden: doble inyectado para cualquier deck, doble del deck principal y,
+  /// por último, la propiedad `af` de un `NativePlayer` real. Devuelve `null`
+  /// si el deck no puede recibir filtros.
+  AudioFilterSink? _filterSinkFor(Player deck) {
+    final AudioFilterSink Function(Player deck)? custom = deckFilterSink;
+    if (custom != null) return custom(deck);
+    if (identical(deck, _player) && filterSink != null) return filterSink;
+    final PlatformPlayer? platform = deck.platform;
+    return platform is NativePlayer ? _MpvAudioFilterSink(platform) : null;
+  }
+
+  AudioFilterSink _sink() {
+    final AudioFilterSink? sink = _filterSinkFor(_player);
+    if (sink != null) return sink;
+    return _MpvAudioFilterSink(_player.platform as NativePlayer);
+  }
 
   Future<void> _applyAudioFilterStep({bool force = false}) async {
     if (!_canApplyAudioFilter || _audioFilterPlan.isEmpty) return;
@@ -521,14 +759,26 @@ class AudioEngineService implements AudioOutputEngine {
       _appliedAudioFilter = filter;
       _audioFilterNeedsReapply = filter.isNotEmpty;
       _audioFilterDegraded.value = _audioFilterPlan.first != filter;
-      // El deck entrante debe llevar la misma cadena cuando el relevo ocurra
-      // mientras el usuario está ajustando el ecualizador.
-      final PlatformPlayer? fadePlatform = _fadePlayer?.platform;
-      if (fadePlatform is NativePlayer && filter.isNotEmpty) {
-        try {
-          await fadePlatform.setProperty('af', filter);
-        } catch (_) {
-          // Si falla, se reintentará al abrir el siguiente crossfade.
+      // El deck entrante debe llevar la misma cadena (incluida la cadena
+      // vacía) cuando el relevo ocurra mientras el usuario ajusta el EQ.
+      // Escribir también `''` evita que un filtro antiguo quede vivo en el
+      // deck entrante si el EQ se desactiva a mitad del fundido.
+      // `_crossfadeTrack` se limpia en el relevo atómico: a partir de ahí
+      // `_fadePlayer` es el deck saliente y no debe recibir filtros nuevos.
+      if (_crossfading && _crossfadeTrack != null) {
+        final Player? fade = _fadePlayer;
+        if (fade != null && !identical(fade, _player)) {
+          final AudioFilterSink? fadeSink = _filterSinkFor(fade);
+          if (fadeSink != null) {
+            try {
+              await fadeSink.write(filter);
+              _fadeFilterDirty = false;
+            } catch (_) {
+              // Si falla, se reaplica en el relevo o al abrir la siguiente
+              // pista; el deck principal no se interrumpe.
+              _fadeFilterDirty = true;
+            }
+          }
         }
       }
       // Esta línea se escribe en cada cambio de filtro: usar el registro sin
@@ -651,21 +901,33 @@ class AudioEngineService implements AudioOutputEngine {
 
   /// mpv avisó de que no puede abrir un archivo local.
   ///
-  /// Renueva permisos una sola vez y reintenta. Si el archivo sigue ilegible se
-  /// detiene en esa pista con un único aviso claro: ni el motor ni mpv deben
-  /// encadenar saltos. La cola, el índice y la sesión quedan intactos.
-  Future<void> _handleLocalOpenFailure(String message, Track failed) async {
+  /// Renueva permisos una sola vez y reintenta cuando el fallo es de apertura.
+  /// Un contenedor corrupto o un códec no soportado no mejora reabriendo: en ese
+  /// caso se retiene la pista directamente para no encadenar reintentos. Si el
+  /// archivo sigue ilegible se detiene en esa pista con un único aviso claro: ni
+  /// el motor ni mpv deben encadenar saltos. La cola, el índice y la sesión
+  /// quedan intactos.
+  Future<void> _handleLocalOpenFailure(
+    String message,
+    Track failed,
+    PlaybackErrorKind kind,
+  ) async {
     if (_handlingLocalFailure || _disposed) return;
     final String key = _streamKey(failed);
     if (_heldLocalKey == key) return;
     _handlingLocalFailure = true;
     try {
-      final bool refreshed = await _refreshLocalAccess();
-      if (refreshed && _isPlayable(failed)) {
-        AppLog.i(_tag, 'Acceso local renovado; reabriendo la cola');
-        _heldLocalKey = null;
-        await _open(autoPlay: true);
-        return;
+      // Solo un fallo de apertura puede resolverse renovando permisos. Reabrir
+      // un archivo corrupto con cada evento de mpv provocaría un bucle infinito
+      // de aperturas y avisos.
+      if (kind == PlaybackErrorKind.open) {
+        final bool refreshed = await _refreshLocalAccess();
+        if (refreshed && _isPlayable(failed)) {
+          AppLog.i(_tag, 'Acceso local renovado; reabriendo la cola');
+          _heldLocalKey = null;
+          await _open(autoPlay: true);
+          return;
+        }
       }
       await _holdFailedLocal(failed);
     } finally {
@@ -813,13 +1075,19 @@ class AudioEngineService implements AudioOutputEngine {
         // El log conserva el detalle técnico (incluida la URL); la UI no.
         AppLog.e(_tag, message);
         final Track? failed = _state.currentTrack;
-        if (failed != null && !failed.isOnline && _isOpenFailure(message)) {
-          await _handleLocalOpenFailure(message, failed);
+        final PlaybackErrorKind kind = classifyPlaybackError(message);
+        if (failed != null &&
+            !failed.isOnline &&
+            (kind == PlaybackErrorKind.open ||
+                kind == PlaybackErrorKind.decode)) {
+          await _handleLocalOpenFailure(message, failed, kind);
           return;
         }
         if (failed != null &&
             failed.isOnline &&
-            _isOpenFailure(message) &&
+            (kind == PlaybackErrorKind.open ||
+                kind == PlaybackErrorKind.stream ||
+                kind == PlaybackErrorKind.decode) &&
             (failed.streamAlternatives.isNotEmpty || refreshStream != null)) {
           final bool retried = await _tryNextStreamAlternative(failed);
           if (retried) return;
@@ -1032,6 +1300,7 @@ class AudioEngineService implements AudioOutputEngine {
     );
 
     if (trackChanged) {
+      _crossfadeFailedKey = null;
       AppLog.i(_tag, 'Pista actual: ${track.artist} - ${track.title}');
       unawaited(_applyVolume());
       unawaited(_reassertAudioFilterOnTrackChange());
@@ -1056,6 +1325,7 @@ class AudioEngineService implements AudioOutputEngine {
     // Cola nueva: los reintentos y el fallo retenido de la anterior ya no
     // proceden.
     _heldLocalKey = null;
+    _crossfadeFailedKey = null;
     _streamAttempts.clear();
     _retryingStreams.clear();
     _refreshedStreams.clear();
@@ -1120,16 +1390,18 @@ class AudioEngineService implements AudioOutputEngine {
   ///
   /// El crossfade se aplica como multiplicador adicional sobre este valor, de
   /// modo que ambos fundidos pueden coexistir sin pisarse.
-  double _currentEffectiveVolume() {
+  double _replayGainVolumeFor(Track? track) {
+    if (!_replayGainEnabled) return _baseVolume * 100;
     final double? gainDb = ReplayGain.preferred(
-      trackGainDb: _state.currentTrack?.replayGainTrackDb,
-      albumGainDb: _state.currentTrack?.replayGainAlbumDb,
+      trackGainDb: track?.replayGainTrackDb,
+      albumGainDb: track?.replayGainAlbumDb,
+      preferAlbum: _replayGainMode == ReplayGainMode.album,
     );
-    final double base = _replayGainEnabled
-        ? ReplayGain.effectiveVolume(baseVolume: _baseVolume, gainDb: gainDb)
-        : _baseVolume * 100;
-    return base * _fadeFactor;
+    return ReplayGain.effectiveVolume(baseVolume: _baseVolume, gainDb: gainDb);
   }
+
+  double _currentEffectiveVolume() =>
+      _replayGainVolumeFor(_state.currentTrack) * _fadeFactor;
 
   Future<void> _open({required bool autoPlay}) async {
     if (_disposed) return;
@@ -1381,7 +1653,11 @@ class AudioEngineService implements AudioOutputEngine {
   Future<void> clearQueue() async {
     await _cancelCrossfade();
     _heldLocalKey = null;
-    _state = PlaybackSnapshot(volume: _baseVolume * 100);
+    _crossfadeFailedKey = null;
+    _state = PlaybackSnapshot(
+      volume: _baseVolume * 100,
+      baseVolume: _baseVolume * 100,
+    );
     _emit(_state);
     await _player.stop();
   }
@@ -1409,6 +1685,7 @@ class AudioEngineService implements AudioOutputEngine {
     // Elegir una pista es una acción del usuario: disuelve cualquier fallo
     // retenido, incluso si vuelve a elegir la misma pista para reintentarla.
     _heldLocalKey = null;
+    _crossfadeFailedKey = null;
     if (!_isPlayable(target)) {
       // Puede ser un permiso revocado al reiniciar, no un archivo borrado.
       await _ensureQueueAccessible(active);
@@ -1446,6 +1723,7 @@ class AudioEngineService implements AudioOutputEngine {
   }
 
   Future<void> play() async {
+    _transportEpoch++;
     if (_heldLocalKey != null) {
       // Reanudar tras un fallo local vuelve a intentar esa misma pista; el
       // aviso se reemite porque `playIndex` limpia el error antes de reabrir.
@@ -1471,6 +1749,11 @@ class AudioEngineService implements AudioOutputEngine {
   }
 
   Future<void> pause() async {
+    _transportEpoch++;
+    // Cancelar antes de pausar invalida el crossfade en vuelo: ni el temporizador
+    // puede promover el deck entrante ni una apertura pendiente puede llamar a
+    // `play()` después. El deck principal sigue siendo el que suena.
+    await _cancelCrossfade();
     // Pulsar sobre un spinner debe sacarlo de la carga aunque mpv nunca haya
     // publicado el `buffering=false` correspondiente.
     _emit(_state.copyWith(playing: false, buffering: false));
@@ -1484,6 +1767,10 @@ class AudioEngineService implements AudioOutputEngine {
   Future<void> playOrPause() => _state.playing ? pause() : play();
 
   Future<void> stop() async {
+    _transportEpoch++;
+    // Un stop es definitivo para la transición: el deck secundario se libera y
+    // ningún callback pendiente puede reactivar la reproducción.
+    await _cancelCrossfade();
     _resetPositionFeed();
     _heldLocalKey = null;
     _emit(_state.copyWith(playing: false, position: Duration.zero));
@@ -1521,7 +1808,11 @@ class AudioEngineService implements AudioOutputEngine {
   }
 
   /// [position] es la posición útil (0 = tras el silencio recortado).
-  Future<void> seek(Duration position) => _player.seek(_trimStart + position);
+  Future<void> seek(Duration position) {
+    _seekEpoch++;
+    _lastRequestedSeek = position;
+    return _player.seek(_trimStart + position);
+  }
 
   Future<void> seekToProgress(double progress) {
     final int ms = (progress.clamp(0.0, 1.0) * _state.duration.inMilliseconds)
@@ -1545,7 +1836,23 @@ class AudioEngineService implements AudioOutputEngine {
   Future<void> _applyVolume() async {
     final double effective = _currentEffectiveVolume() * _crossfadeGain;
     await _player.setVolume(effective);
-    _emit(_state.copyWith(volume: effective));
+    // Durante el crossfade el deck entrante suena con la ganancia de su propia
+    // pista y la misma configuración de ReplayGain y fundido.
+    final Player? incoming = _fadePlayer;
+    final Track? next = _crossfadeTrack;
+    if (_crossfading &&
+        incoming != null &&
+        next != null &&
+        !identical(incoming, _player)) {
+      final double progress = _crossfadeProgress.clamp(0.0, 1.0).toDouble();
+      await incoming.setVolume(
+        _replayGainVolumeFor(next) * _fadeFactor * progress,
+      );
+    }
+    // `volume` es lo que suena (incluye ReplayGain, sueño y crossfade);
+    // `baseVolume` es la preferencia del usuario y nunca la sobrescribe un
+    // factor temporal. Así el slider no se auto-atenúa al persistir.
+    _emit(_state.copyWith(volume: effective, baseVolume: _baseVolume * 100));
   }
 
   /// Configura el crossfade real (dos decks). `enabled == false` o `ms == 0`
@@ -1557,6 +1864,8 @@ class AudioEngineService implements AudioOutputEngine {
     final int duration = enabled ? ms.clamp(0, 12000) : 0;
     if (duration == _crossfadeMs) return;
     _crossfadeMs = duration;
+    // La configuración cambió: se permite un nuevo intento con el deck entrante.
+    _crossfadeFailedKey = null;
     if (duration <= 0) {
       await _cancelCrossfade();
       // Con el crossfade apagado no debe quedar ningún mpv secundario vivo.
@@ -1568,6 +1877,11 @@ class AudioEngineService implements AudioOutputEngine {
   /// Configura el recorte de silencios y reaplica la cola para que mpv use los
   /// nuevos offsets. Llamar con `enabled: false` restaura el comportamiento
   /// original (sin `start`/`end`).
+  ///
+  /// Reabrir la playlist reinicia mpv en el nuevo `start`; por eso se captura
+  /// antes la posición lógica del usuario y, al volver a abrir, se busca el
+  /// tiempo absoluto equivalente con los nuevos offsets. El estado de
+  /// reproducción o pausa se conserva.
   Future<void> configureSilenceTrim({
     required bool enabled,
     required int startMs,
@@ -1580,11 +1894,82 @@ class AudioEngineService implements AudioOutputEngine {
         ? Duration(milliseconds: endMs.clamp(0, 60000))
         : Duration.zero;
     if (start == _trimStart && end == _trimEnd) return;
+
+    final Track? track = _state.currentTrack;
+    final bool wasPlaying = _state.playing;
+    // La UI trabaja en coordenadas útiles (0 = tras el silencio recortado).
+    // Esa posición lógica es la que el usuario espera conservar; al reabrir se
+    // vuelve a traducir a tiempo absoluto con los nuevos offsets.
+    final Duration logical = _state.position;
+    final int seekEpoch = _seekEpoch;
+    final int transportEpoch = _transportEpoch;
+    final int configEpoch = ++_trimConfigEpoch;
+
     _trimStart = start;
     _trimEnd = end;
-    if (_state.hasQueue) {
-      await _cancelCrossfade();
-      await _open(autoPlay: _state.playing);
+
+    if (!_state.hasQueue || track == null) return;
+
+    await _cancelCrossfade();
+    if (_disposed || configEpoch != _trimConfigEpoch) return;
+
+    _resetPositionFeed();
+    final int openEpoch = _openEpoch;
+    await _open(autoPlay: wasPlaying);
+
+    // Una apertura más reciente (otra pista, otra configuración o un dispose)
+    // invalida esta restauración: nunca se busca sobre contenido ajeno.
+    if (_disposed || configEpoch != _trimConfigEpoch) return;
+    if (_openEpoch != openEpoch + 1) return;
+    if (_heldLocalKey != null) return;
+    final Track? current = _state.currentTrack;
+    if (current == null || current.id != track.id) return;
+
+    // Un seek durante la reapertura es una intención más nueva que la captura.
+    Duration target = seekEpoch == _seekEpoch
+        ? logical
+        : (_lastRequestedSeek ?? logical);
+    if (target.isNegative) target = Duration.zero;
+    final Duration useful = _effectiveDuration(current);
+    if (useful <= Duration.zero) {
+      target = Duration.zero;
+    } else if (target > useful) {
+      target = useful;
+    }
+
+    // Si el usuario pausó/reanudó mientras se abría, se respeta su último gesto
+    // aunque el `open` haya arrancado con el estado anterior.
+    final bool transportChanged = transportEpoch != _transportEpoch;
+    if (transportChanged && !_state.playing) {
+      await _player.pause();
+      // La pausa también cede el hilo: otra apertura pudo reemplazar la pista.
+      if (_disposed || configEpoch != _trimConfigEpoch) return;
+      if (_openEpoch != openEpoch + 1 || _state.currentTrack?.id != track.id) {
+        return;
+      }
+    }
+
+    try {
+      await _player.seek(_trimStart + target);
+    } catch (error, stack) {
+      AppLog.w(
+        _tag,
+        'No se pudo restaurar la posición tras el recorte',
+        error,
+        stack,
+      );
+      return;
+    }
+
+    // La pista pudo cambiar durante el seek: no se publica una posición vieja.
+    if (_disposed || configEpoch != _trimConfigEpoch) return;
+    if (_openEpoch != openEpoch + 1 || _state.currentTrack?.id != track.id) {
+      return;
+    }
+    _emit(_state.copyWith(position: target, duration: useful));
+
+    if (transportChanged && _state.playing) {
+      await _player.play();
     }
   }
 
@@ -1597,7 +1982,15 @@ class AudioEngineService implements AudioOutputEngine {
     if (_state.repeat == RepeatMode.one) return;
     final int nextIndex = _state.index + 1;
     final int activeLength = _state.activeQueue.length;
+    if (activeLength == 0) return;
     if (nextIndex >= activeLength && _state.repeat != RepeatMode.all) {
+      return;
+    }
+    final Track next = _state.activeQueue[nextIndex % activeLength];
+    // Un deck entrante que ya falló no debe reintentarse en cada evento de
+    // posición del último segundo: el avance normal de la cola se encarga.
+    if (_crossfadeFailedKey != null &&
+        _streamKey(next) == _crossfadeFailedKey) {
       return;
     }
     final Duration total = _effectiveDuration(_state.currentTrack);
@@ -1616,10 +2009,20 @@ class AudioEngineService implements AudioOutputEngine {
     // normal: el handler de error/`next()` hará el salto seguro.
     if (!_isPlayable(active[nextIndex])) return;
     _crossfading = true;
+    _crossfadeTrack = active[nextIndex];
+    _crossfadeProgress = 0;
+    final int epoch = ++_crossfadeEpoch;
     MemoryProbe.mark('crossfade:start');
     try {
-      final Player incoming = _fadePlayer ??= _createPlayer();
+      final Player incoming = _fadePlayer ??= _createDeck();
+      // Un fallo asíncrono del deck entrante (apertura, decodificación o `af`)
+      // aborta esta transición antes del relevo. El principal no se toca y el
+      // handler habitual de errores gestionará la pista cuando la cola avance.
+      _listenCrossfadeErrors(incoming, epoch, _streamKey(active[nextIndex]));
       await incoming.stop();
+      // La pausa/stop pudo cancelar mientras se detenía el deck. No se debe
+      // seguir abriendo ni, sobre todo, llamar a `play()` después.
+      if (!_crossfadeCurrent(epoch)) return;
       // Un deck recién creado nace en `auto`; hereda la salida elegida antes de
       // abrir la playlist para que el fundido suene por el mismo dispositivo.
       try {
@@ -1632,6 +2035,7 @@ class AudioEngineService implements AudioOutputEngine {
           stack,
         );
       }
+      if (!_crossfadeCurrent(epoch)) return;
       // El deck entrante usa el MISMO orden activo, así que su `playlist.index`
       // vuelve a significar lo mismo que `activeQueue[index]`.
       await incoming.open(
@@ -1641,66 +2045,169 @@ class AudioEngineService implements AudioOutputEngine {
         ),
         play: false,
       );
+      if (!_crossfadeCurrent(epoch)) return;
       await incoming.setVolume(0);
-      await incoming.setPlaylistMode(PlaylistMode.none);
-      await incoming.setShuffle(false);
-      final PlatformPlayer? platform = incoming.platform;
+      // El relevo debe conservar repeat, velocidad, pitch y aleatorio del deck
+      // principal; un deck nuevo nace en `PlaylistMode.none`, a 1x y sin
+      // aleatorio, y el `open` nativo además reinicia `shuffle`.
+      final PlaylistMode playlistMode = switch (_state.repeat) {
+        RepeatMode.one => PlaylistMode.single,
+        RepeatMode.all => PlaylistMode.loop,
+        RepeatMode.off => PlaylistMode.none,
+      };
+      await incoming.setPlaylistMode(playlistMode);
+      await incoming.setRate(_state.speed);
+      await incoming.setPitch(_pitch);
+      // Debe reaplicarse DESPUÉS de abrir: `open()` reinicia el aleatorio nativo.
+      // mpv mantiene la pista sonora y reordena el resto, que es justo el orden
+      // que el motor espeja tras el relevo.
+      await incoming.setShuffle(_state.shuffle);
       final String filter = _audioFilterStep < _audioFilterPlan.length
           ? _audioFilterPlan[_audioFilterStep]
           : '';
-      if (platform is NativePlayer && filter.isNotEmpty) {
-        await platform.setProperty('af', filter);
+      final AudioFilterSink? incomingSink = _filterSinkFor(incoming);
+      if (incomingSink != null) {
+        // Se escribe siempre, también la cadena vacía: así el estado de ambos
+        // decks es explícito y un filtro antiguo nunca se hereda.
+        await incomingSink.write(filter);
+        _fadeFilterDirty = false;
+      } else if (filter.isNotEmpty) {
+        _fadeFilterDirty = true;
       }
+      if (!_crossfadeCurrent(epoch)) return;
       await incoming.play();
+      if (!_crossfadeCurrent(epoch)) return;
 
       final int steps = (_crossfadeMs / 50).round().clamp(8, 40);
       final DateTime started = DateTime.now();
       _crossfadeTimer = Timer.periodic(
         Duration(milliseconds: (_crossfadeMs / steps).round().clamp(10, 200)),
         (Timer timer) async {
+          if (!_crossfadeCurrent(epoch)) {
+            timer.cancel();
+            return;
+          }
           final double t =
               DateTime.now().difference(started).inMilliseconds / _crossfadeMs;
           if (t >= 1) {
             timer.cancel();
-            await _finishCrossfade(incoming);
+            await _finishCrossfade(incoming, epoch);
             return;
           }
           _crossfadeGain = (1 - t).clamp(0.0, 1.0);
+          _crossfadeProgress = t.clamp(0.0, 1.0).toDouble();
           await _applyVolume();
-          await incoming.setVolume(_currentEffectiveVolume() * t);
+          if (!_crossfadeCurrent(epoch)) return;
         },
       );
     } catch (error, stack) {
       AppLog.w(_tag, 'No se pudo iniciar el crossfade', error, stack);
-      await _cancelCrossfade();
+      // Solo la transición vigente puede cancelarse: si pause()/stop() ya la
+      // invalidó, no se debe tocar un crossfade nuevo ni bloquear su pista.
+      if (_crossfadeCurrent(epoch)) {
+        _crossfadeFailedKey = _streamKey(active[nextIndex]);
+        await _cancelCrossfade();
+      }
     }
   }
 
+  /// Escucha los errores del deck entrante mientras dura la transición.
+  ///
+  /// Cualquier fallo real aborta el fundido sin promover el deck defectuoso:
+  /// el principal sigue sonando con su estado intacto y el avance normal de la
+  /// cola aplicará el mecanismo de errores ya existente a esa pista.
+  void _listenCrossfadeErrors(Player incoming, int epoch, String targetKey) {
+    final StreamSubscription<String>? previous = _crossfadeErrorSub;
+    _crossfadeErrorSub = null;
+    if (previous != null) unawaited(previous.cancel());
+    _crossfadeErrorSub = incoming.stream.error.listen((String message) {
+      // Un evento tardío de un deck ya relevado o de una transición cancelada
+      // pertenece al handler del deck principal (o a una transición nueva).
+      if (!_crossfadeCurrent(epoch) || !identical(_fadePlayer, incoming)) {
+        return;
+      }
+      if (isExternalSidecarFailure(message)) {
+        AppLog.w(_tag, 'Sidecar externo ignorado en el deck entrante', message);
+        return;
+      }
+      // El `af` del deck entrante es el mismo plan que el principal ya conoce:
+      // un filtro rechazado no invalida la transición ni debe degradar el DSP
+      // de un deck que se va a descartar.
+      if (AudioFilterMessage.isFilterFailure(message)) {
+        AppLog.w(_tag, 'Fallo de DSP ignorado en el deck entrante', message);
+        return;
+      }
+      AppLog.w(
+        _tag,
+        'El deck entrante falló; se cancela el crossfade',
+        message,
+      );
+      _crossfadeFailedKey = targetKey;
+      unawaited(_cancelCrossfade());
+    });
+  }
+
+  /// `true` mientras [epoch] siga siendo la transición vigente.
+  bool _crossfadeCurrent(int epoch) =>
+      !_disposed && _crossfading && epoch == _crossfadeEpoch;
+
   /// Relevo: el deck entrante pasa a ser el principal y el antiguo se recicla.
-  Future<void> _finishCrossfade(Player incoming) async {
+  Future<void> _finishCrossfade(Player incoming, int epoch) async {
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
+    // La transición pudo cancelarse mientras el último tick estaba en curso.
+    // En ese caso el deck ya se liberó y no se puede promover ni reproducir.
+    if (!_crossfadeCurrent(epoch) || !identical(_fadePlayer, incoming)) return;
     _crossfadeGain = 1;
 
     final Player outgoing = _player;
-    // Esta suscripción pertenece al deck saliente: cancelarla antes de
-    // reenlazar evita dejar un listener vivo sobre un mpv a punto de liberarse.
-    await _crossfadePositionSub?.cancel();
+    // Desde aquí hasta el intercambio no hay `await`: pause()/stop() no pueden
+    // intercalarse y el relevo es atómico. Las suscripciones del deck saliente
+    // se cancelan de inmediato (el `cancel()` corta los eventos al instante) y
+    // sus futuros se esperan después, para no dejar el motor sin listeners si
+    // una cancelación interrumpe el fundido.
+    final StreamSubscription<Duration>? previousPositionSub =
+        _crossfadePositionSub;
     _crossfadePositionSub = null;
-    for (final StreamSubscription<dynamic> sub in _subscriptions) {
-      await sub.cancel();
-    }
+    // El handler de errores del entrante se retira en el mismo tramo atómico:
+    // desde `_bindPlayer()` su `stream.error` pasa a alimentar el motor como
+    // deck principal, sin duplicar callbacks.
+    final StreamSubscription<String>? incomingErrorSub = _crossfadeErrorSub;
+    _crossfadeErrorSub = null;
+    final List<Future<void>> previousCancellations = <Future<void>>[
+      if (previousPositionSub != null) previousPositionSub.cancel(),
+      if (incomingErrorSub != null) incomingErrorSub.cancel(),
+      for (final StreamSubscription<dynamic> sub in _subscriptions)
+        sub.cancel(),
+    ];
     _subscriptions.clear();
 
     _player = incoming;
     _fadePlayer = outgoing;
+    // El relevo ya tiene pista nueva: `_applyVolume` no debe tocar el deck
+    // saliente como si fuera el entrante.
+    _crossfadeTrack = null;
+    _crossfadeProgress = 0;
+    _crossfadeFailedKey = null;
     final Playlist incomingPlaylist = incoming.state.playlist;
     final int incomingIndex = incomingPlaylist.index;
-    final int activeLength = _state.activeQueue.length;
-    final int newIndex = incomingIndex < 0 || activeLength == 0
-        ? _state.index
-        : incomingIndex.clamp(0, activeLength - 1);
     final Map<String, Track> byUri = _tracksByUri();
+    // El deck entrante abrió la cola en el orden activo. Si el aleatorio estaba
+    // activo, `setShuffle` pudo reordenar su playlist manteniendo la pista
+    // sonora: ese es el orden que el motor debe espejar desde ahora.
+    final List<Track> mapped = incomingPlaylist.medias
+        .map((Media media) => byUri[normalizeMediaUri(media.uri)])
+        .whereType<Track>()
+        .toList(growable: false);
+    final List<Track> shuffled = _state.shuffle && mapped.isNotEmpty
+        ? List<Track>.unmodifiable(mapped)
+        : const <Track>[];
+    final List<Track> activeOrder = shuffled.isNotEmpty
+        ? shuffled
+        : _state.activeQueue;
+    final int newIndex = incomingIndex < 0 || activeOrder.isEmpty
+        ? _state.index
+        : incomingIndex.clamp(0, activeOrder.length - 1);
     final Track? resolved =
         incomingIndex >= 0 && incomingIndex < incomingPlaylist.medias.length
         ? byUri[normalizeMediaUri(incomingPlaylist.medias[incomingIndex].uri)]
@@ -1710,12 +2217,9 @@ class AudioEngineService implements AudioOutputEngine {
     // pista mientras el deck entrante está sonando.
     final Track? newTrack =
         resolved ??
-        (newIndex >= 0 && newIndex < activeLength
-            ? _state.activeQueue[newIndex]
+        (newIndex >= 0 && newIndex < activeOrder.length
+            ? activeOrder[newIndex]
             : _state.currentTrack);
-    final List<Track> shuffled = _state.shuffledQueue.isEmpty
-        ? const <Track>[]
-        : List<Track>.unmodifiable(_state.activeQueue);
     _state = _state.copyWith(
       index: newIndex,
       currentTrack: newTrack,
@@ -1726,25 +2230,71 @@ class AudioEngineService implements AudioOutputEngine {
       duration: _effectiveDuration(newTrack),
     );
     _bindPlayer();
-    await outgoing.pause();
-    // El deck saliente ya no volverá a usarse: liberar su contexto mpv evita
-    // retener para siempre una segunda caché de demuxer y otra playlist.
-    await _releaseFadeDeck();
+
+    try {
+      for (final Future<void> cancellation in previousCancellations) {
+        await cancellation;
+      }
+    } catch (error, stack) {
+      // Un error al cerrar una suscripción no debe abortar el relevo ya hecho.
+      AppLog.w(
+        _tag,
+        'No se pudo cancelar una suscripción del deck saliente',
+        error,
+        stack,
+      );
+    }
+    if (epoch != _crossfadeEpoch) return;
+    if (identical(_fadePlayer, outgoing)) {
+      try {
+        await outgoing.pause();
+      } catch (error, stack) {
+        // El saliente pudo liberarse desde pause()/stop() en paralelo.
+        AppLog.w(_tag, 'No se pudo pausar el deck saliente', error, stack);
+      }
+      // El deck saliente ya no volverá a usarse: liberar su contexto mpv evita
+      // retener para siempre una segunda caché de demuxer y otra playlist.
+      await _releaseFadeDeck();
+    }
+    if (epoch != _crossfadeEpoch) return;
+    final bool reapplyFilter = _fadeFilterDirty;
+    _fadeFilterDirty = false;
+    if (reapplyFilter) {
+      // El entrante no confirmó el último `af` durante el fundido: se aplica
+      // al deck ya activo antes de reanudar el volumen normal.
+      _lastFilterFailure = null;
+      await _applyAudioFilterStep(force: true);
+      if (epoch != _crossfadeEpoch) return;
+    }
     await _applyVolume();
+    // Una cancelación durante `_applyVolume` ya dejó `_crossfading` en false y
+    // pudo iniciar otra transición: no se debe apagar la nueva.
+    if (epoch != _crossfadeEpoch) return;
     _crossfading = false;
     MemoryProbe.mark('crossfade:finish');
     AppLog.i(_tag, 'Crossfade completado');
   }
 
   /// Aborta un fundido en curso y devuelve el volumen al deck principal.
+  ///
+  /// Incrementa la generación para invalidar callbacks, temporizadores y
+  /// aperturas pendientes: una transición cancelada no puede promover el deck
+  /// secundario ni ejecutar `play()` después. Es idempotente.
   Future<void> _cancelCrossfade() async {
+    _crossfadeEpoch++;
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
-    _crossfadeGain = 1;
-    if (!_crossfading) return;
+    final StreamSubscription<String>? errorSub = _crossfadeErrorSub;
+    _crossfadeErrorSub = null;
+    final bool wasCrossfading =
+        _crossfading || _fadePlayer != null || _crossfadeGain != 1;
     _crossfading = false;
+    _crossfadeGain = 1;
+    _crossfadeTrack = null;
+    _crossfadeProgress = 0;
+    await errorSub?.cancel();
     await _releaseFadeDeck();
-    await _applyVolume();
+    if (wasCrossfading) await _applyVolume();
   }
 
   /// Libera el deck secundario y sus recursos nativos (idempotente).
@@ -1764,10 +2314,25 @@ class AudioEngineService implements AudioOutputEngine {
     }
   }
 
-  Future<void> setReplayGainEnabled(bool enabled) async {
+  /// Aplica ReplayGain sin reiniciar la reproducción.
+  ///
+  /// Si la pista no tiene etiquetas, se conserva el volumen base. Nunca se
+  /// modifica `_baseVolume` y, durante un crossfade, se actualizan ambos decks.
+  Future<void> configureReplayGain({
+    required bool enabled,
+    required ReplayGainMode mode,
+  }) async {
+    if (_replayGainEnabled == enabled && _replayGainMode == mode) return;
     _replayGainEnabled = enabled;
+    _replayGainMode = mode;
     await _applyVolume();
   }
+
+  Future<void> setReplayGainEnabled(bool enabled) =>
+      configureReplayGain(enabled: enabled, mode: _replayGainMode);
+
+  Future<void> setReplayGainMode(ReplayGainMode mode) =>
+      configureReplayGain(enabled: _replayGainEnabled, mode: mode);
 
   Future<void> setSpeed(double speed) async {
     final double value = speed.clamp(0.5, 2.0);
@@ -1776,7 +2341,10 @@ class AudioEngineService implements AudioOutputEngine {
   }
 
   /// Cambia el tono sin alterar la velocidad (mpv `pitch`).
-  Future<void> setPitch(double pitch) => _player.setPitch(pitch);
+  Future<void> setPitch(double pitch) async {
+    await _player.setPitch(pitch);
+    _pitch = pitch;
+  }
 
   Future<void> toggleShuffle() async {
     await setShuffle(!_state.shuffle);
@@ -1859,6 +2427,9 @@ class AudioEngineService implements AudioOutputEngine {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _crossfadeEpoch++;
+    _crossfading = false;
+    _crossfadeGain = 1;
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
     _errorClearTimer?.cancel();
@@ -1869,6 +2440,8 @@ class AudioEngineService implements AudioOutputEngine {
     _positionTrailingTimer = null;
     await _crossfadePositionSub?.cancel();
     _crossfadePositionSub = null;
+    await _crossfadeErrorSub?.cancel();
+    _crossfadeErrorSub = null;
     for (final StreamSubscription<dynamic> sub in _subscriptions) {
       await sub.cancel();
     }

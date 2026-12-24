@@ -33,13 +33,17 @@ class PlaybackSnapshot {
     this.buffering = false,
     this.position = Duration.zero,
     this.duration = Duration.zero,
-    this.volume = 100,
+    double volume = 100,
+    double? baseVolume,
     this.speed = 1,
     this.shuffle = false,
     this.repeat = RepeatMode.off,
     this.error,
     this.completed = false,
-  });
+  }) : volume = volume,
+       // Si solo se especifica el volumen efectivo (p. ej. en pruebas o estados
+       // sintéticos), el base coincide: no hay atenuación implícita.
+       baseVolume = baseVolume ?? volume;
 
   final Track? currentTrack;
 
@@ -60,8 +64,14 @@ class PlaybackSnapshot {
   final Duration position;
   final Duration duration;
 
-  /// Volumen efectivo ya normalizado (0..100), listo para media_kit.
+  /// Volumen efectivo ya normalizado (0..100), listo para media_kit. Incluye
+  /// ReplayGain, el fundido de sueño y la ganancia del crossfade.
   final double volume;
+
+  /// Volumen configurado por el usuario (0..100), sin ReplayGain, fundido de
+  /// sueño ni crossfade. Es el valor que leen y modifican los controles de la
+  /// interfaz y el que se persiste como preferencia.
+  final double baseVolume;
   final double speed;
   final bool shuffle;
   final RepeatMode repeat;
@@ -106,6 +116,7 @@ class PlaybackSnapshot {
     Duration? position,
     Duration? duration,
     double? volume,
+    double? baseVolume,
     double? speed,
     bool? shuffle,
     RepeatMode? repeat,
@@ -123,6 +134,7 @@ class PlaybackSnapshot {
     position: position ?? this.position,
     duration: duration ?? this.duration,
     volume: volume ?? this.volume,
+    baseVolume: baseVolume ?? this.baseVolume,
     speed: speed ?? this.speed,
     shuffle: shuffle ?? this.shuffle,
     repeat: repeat ?? this.repeat,

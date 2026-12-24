@@ -1,0 +1,217 @@
+﻿name: AUDIO-13 Windows reduced libmpv backend spike
+
+on:
+  workflow_dispatch:
+    inputs:
+      win_build_recipe_repo:
+        description: 'Recipe repo (fixed owner/repo)'
+        required: true
+        default: 'media-kit/libmpv-win32-audio-build'
+      win_build_commit:
+        description: 'Pinned recipe commit (AUDIO-12)'
+        required: true
+        default: '222494909872cafd8359ec7a1bfd1e062f4482c9'
+      ffmpeg_commit:
+        description: 'Pinned FFmpeg commit (recipe/AUDIO-12)'
+        required: true
+        default: 'ea3d24bbe3c58b171e55fe2151fc7ffaca3ab3d2'
+      mpv_commit:
+        description: 'Pinned mpv commit SHA (resolved; must be validated by build)'
+        required: true
+        default: '0897604298120c3f197fa151ff85c9b5213c26f6'
+      run_pcm_harness:
+        description: 'Run PCM harness after build (true/false)'
+        required: true
+        default: 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    name: Build reduced libmpv (Windows x64)
+    runs-on: windows-2022
+    env:
+      SPIKE_DIR: ${{ github.workspace }}\_audio13
+      RECIPE_DIR: ${{ github.workspace }}\_audio13\recipe
+      BUILD_DIR: ${{ github.workspace }}\_audio13\build
+      INSTALL_DIR: ${{ github.workspace }}\_audio13\install
+      OUT_DIR: ${{ github.workspace }}\_audio13\out
+    steps:
+      - name: Checkout Polaris (scripts only)
+        uses: actions/checkout@v4
+
+      - name: Record runner/tool manifest (pre-build)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:OUT_DIR" | Out-Null
+          $manifest = [ordered]@{
+            workflow = 'audio13_windows_backend_spike.yml'
+            timestamp_utc = (Get-Date).ToUniversalTime().ToString('o')
+            runner_image = 'windows-2022'
+            runner_os = $env:RUNNER_OS
+            runner_arch = $env:RUNNER_ARCH
+            win_build_recipe_repo = '${{ inputs.win_build_recipe_repo }}'
+            win_build_commit = '${{ inputs.win_build_commit }}'
+            ffmpeg_commit = '${{ inputs.ffmpeg_commit }}'
+            mpv_commit = '${{ inputs.mpv_commit }}'
+            polaris_media_kit = '1.2.6'
+            lgpl_flags_required = @('--disable-gpl','--disable-nonfree','--enable-version3','-Dgpl=false')
+            notes = @(
+              'Experimental spike only; no production DLL replacement.',
+              'mpv_commit resolved from mpv master at/before recipe date; build compatibility must be proven by this run.',
+              'No latest for critical source commits; runner image is fixed to windows-2022.'
+            )
+          }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content "$env:OUT_DIR\manifest.pre.json" -Encoding UTF8
+          Get-Content "$env:OUT_DIR\manifest.pre.json"
+
+      - name: Checkout pinned Windows build recipe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:SPIKE_DIR" | Out-Null
+          git clone "https://github.com/${{ inputs.win_build_recipe_repo }}.git" "$env:RECIPE_DIR"
+          git -C "$env:RECIPE_DIR" checkout --detach "${{ inputs.win_build_commit }}"
+          git -C "$env:RECIPE_DIR" rev-parse HEAD | Tee-Object "$env:OUT_DIR\recipe.head.txt"
+          git -C "$env:RECIPE_DIR" log -1 --oneline | Tee-Object "$env:OUT_DIR\recipe.log1.txt"
+
+      - name: Pin mpv commit in isolated recipe copy
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/audio13_backend_spike/pin_mpv_commit.ps1 `
+            -CMakePath "$env:RECIPE_DIR\packages\mpv.cmake" `
+            -MpvCommit "${{ inputs.mpv_commit }}"
+          Select-String -Path "$env:RECIPE_DIR\packages\mpv.cmake" -Pattern "GIT_TAG|GIT_REPOSITORY" | ForEach-Object { $_.Line }
+
+      - name: Apply Polaris DSP filter patch to isolated FFmpeg recipe
+        shell: pwsh
+        run: |
+          python tools/audio13_backend_spike/patch_windows_ffmpeg_filters.py "$env:RECIPE_DIR\packages\ffmpeg.cmake"
+          Copy-Item "$env:RECIPE_DIR\packages\ffmpeg.cmake" "$env:OUT_DIR\ffmpeg.cmake.patched" -Force
+          Select-String -Path "$env:RECIPE_DIR\packages\ffmpeg.cmake" -Pattern "--enable-filter=|--disable-gpl|--disable-nonfree|--enable-version3" | ForEach-Object { $_.Line.Trim() } | Tee-Object "$env:OUT_DIR\ffmpeg.flags.txt"
+
+      - name: Capture pinned source evidence
+        shell: pwsh
+        run: |
+          Select-String -Path "$env:RECIPE_DIR\packages\ffmpeg.cmake" -Pattern "GIT_TAG|GIT_REPOSITORY|--disable-gpl|--disable-nonfree|--enable-filter" | ForEach-Object { $_.Line.Trim() } | Tee-Object "$env:OUT_DIR\ffmpeg.source.txt"
+          Select-String -Path "$env:RECIPE_DIR\packages\mpv.cmake" -Pattern "GIT_TAG|GIT_REPOSITORY|-Dgpl=false|-Dlibmpv=true" | ForEach-Object { $_.Line.Trim() } | Tee-Object "$env:OUT_DIR\mpv.source.txt"
+
+      - name: Setup MSYS2 (pinned action)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-meson
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-yasm
+            mingw-w64-x86_64-python
+            git
+            make
+            unzip
+            p7zip
+
+      - name: Show tool versions
+        shell: msys2 {0}
+        run: |
+          set -euxo pipefail
+          which cmake ninja meson gcc g++ pkg-config nasm python || true
+          cmake --version | head -2
+          ninja --version
+          meson --version
+          gcc --version | head -1
+          python --version
+
+      - name: Configure build (isolated dir)
+        shell: msys2 {0}
+        run: |
+          set -euxo pipefail
+          export SPIKE_DIR="$(cygpath -u "$SPIKE_DIR")"
+          export RECIPE_DIR="$(cygpath -u "$RECIPE_DIR")"
+          export BUILD_DIR="$(cygpath -u "$BUILD_DIR")"
+          export INSTALL_DIR="$(cygpath -u "$INSTALL_DIR")"
+          cmake -S "$RECIPE_DIR" -B "$BUILD_DIR" -G Ninja \
+            -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
+            -DTARGET_ARCH=x86_64-w64-mingw32 \
+            -DCOMPILER_TOOLCHAIN=gcc
+        continue-on-error: true
+        id: configure
+
+      - name: Build mpv target
+        if: steps.configure.outcome == 'success'
+        shell: msys2 {0}
+        run: |
+          set -euxo pipefail
+          export BUILD_DIR="$(cygpath -u "$BUILD_DIR")"
+          cmake --build "$BUILD_DIR" --target mpv --verbose
+        continue-on-error: true
+        id: build
+
+      - name: Collect build outputs
+        if: always()
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem "$env:BUILD_DIR" -Recurse -Filter "libmpv-2.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $logDir = Join-Path "$env:OUT_DIR" "build-logs"
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          Get-ChildItem "$env:BUILD_DIR" -Recurse -Include *.log,CMakeCache.txt,meson-log.txt -ErrorAction SilentlyContinue | ForEach-Object {
+            $dest = Join-Path $logDir ($_.FullName.Replace("$env:BUILD_DIR\","") -replace '[\\/:]','_')
+            Copy-Item $_.FullName $dest -Force -ErrorAction SilentlyContinue
+          }
+          $manifestPath = "$env:OUT_DIR\manifest.pre.json"
+          $m = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          $m | Add-Member -NotePropertyName configure_outcome -NotePropertyValue "${{ steps.configure.outcome }}" -Force
+          $m | Add-Member -NotePropertyName build_outcome -NotePropertyValue "${{ steps.build.outcome }}" -Force
+          if ($dll) {
+            $hash = (Get-FileHash $dll.FullName -Algorithm SHA256).Hash.ToLower()
+            Copy-Item $dll.FullName "$env:OUT_DIR\libmpv-2.dll" -Force
+            $m | Add-Member -NotePropertyName dll_path -NotePropertyValue $dll.FullName -Force
+            $m | Add-Member -NotePropertyName dll_sha256 -NotePropertyValue $hash -Force
+            $m | Add-Member -NotePropertyName dll_size -NotePropertyValue $dll.Length -Force
+            "DLL=$($dll.FullName)"
+            "SHA256=$hash"
+            "SIZE=$($dll.Length)"
+          } else {
+            $m | Add-Member -NotePropertyName dll_path -NotePropertyValue '' -Force
+            $m | Add-Member -NotePropertyName dll_sha256 -NotePropertyValue '' -Force
+            $m | Add-Member -NotePropertyName dll_size -NotePropertyValue 0 -Force
+            Write-Host "NO_DLL_PRODUCED"
+          }
+          # Capture ffmpeg config flags evidence from patched recipe (build log may also contain actual configure line)
+          $ff = Get-Content "$env:OUT_DIR\ffmpeg.flags.txt" -ErrorAction SilentlyContinue
+          $m | Add-Member -NotePropertyName ffmpeg_config_flags -NotePropertyValue @($ff) -Force
+          $m | ConvertTo-Json -Depth 8 | Set-Content "$env:OUT_DIR\manifest.json" -Encoding UTF8
+
+      - name: PCM harness (direct libmpv / PInvoke)
+        if: always() && inputs.run_pcm_harness == 'true' && hashFiles('_audio13/out/libmpv-2.dll') != ''
+        shell: pwsh
+        run: |
+          $dll = "$env:OUT_DIR\libmpv-2.dll"
+          $work = "$env:OUT_DIR\pcm"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/audio13_backend_spike/verify_pcm_and_manifest.ps1 `
+            -DllPath $dll -WorkDir $work -JsonOut "$env:OUT_DIR\pcm_report.json" | Tee-Object "$env:OUT_DIR\pcm_console.txt"
+        continue-on-error: true
+        id: pcm
+
+      - name: Validate manifest + PCM report
+        if: always() && hashFiles('_audio13/out/pcm_report.json') != ''
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/audio13_backend_spike/validate_manifest_and_pcm.ps1 `
+            -ManifestPath "$env:OUT_DIR\manifest.json" `
+            -PcmReportPath "$env:OUT_DIR\pcm_report.json" | Tee-Object "$env:OUT_DIR\validation.json"
+        continue-on-error: true
+
+      - name: Upload spike artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio13-windows-reduced-backend-spike
+          if-no-files-found: warn
+          path: |
+            _audio13/out/**

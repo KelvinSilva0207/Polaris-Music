@@ -81,7 +81,15 @@ class AudioDeviceProfileService {
   }
 
   /// Guarda (o actualiza) el perfil de la salida indicada.
-  Future<void> saveFor(AudioOutputDevice device, EqualizerConfig config) async {
+  ///
+  /// [notify] se desactiva cuando quien guarda ya está aplicando el mismo
+  /// cambio (el controlador del EQ): así no se reemite el perfil activo ni se
+  /// reconstruye dos veces la cadena DSP por cada ajuste.
+  Future<void> saveFor(
+    AudioOutputDevice device,
+    EqualizerConfig config, {
+    bool notify = true,
+  }) async {
     await _settings.setScoped(
       scopeFor(device),
       AppConstants.keyEqConfig,
@@ -89,15 +97,17 @@ class AudioDeviceProfileService {
     );
     if (currentDevice == device && enabled) {
       _activeConfig = config;
-      if (!_activeController.isClosed) _activeController.add(config);
+      if (notify && !_activeController.isClosed) {
+        _activeController.add(config);
+      }
     }
     AppLog.i(_tag, 'Perfil guardado para ${device.name}');
   }
 
   /// Guarda la configuración actual para la salida activa.
-  Future<void> saveCurrent(EqualizerConfig config) async {
+  Future<void> saveCurrent(EqualizerConfig config, {bool notify = true}) async {
     final AudioOutputDevice? device = currentDevice;
-    if (device != null) await saveFor(device, config);
+    if (device != null) await saveFor(device, config, notify: notify);
   }
 
   /// Borra el perfil de una salida (no altera el perfil global).

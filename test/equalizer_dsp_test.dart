@@ -41,16 +41,19 @@ void main() {
       );
     });
 
-    test('aplica solo el preamplificador cuando no hay bandas', () {
-      expect(
-        EqualizerDsp.buildFilter(
-          enabled: true,
-          gains: const <double>[0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-          preampDb: 3,
-        ),
-        'lavfi=[volume=3.00dB]',
-      );
-    });
+    test(
+      'aplica el preamplificador positivo con limitador cuando no hay bandas',
+      () {
+        expect(
+          EqualizerDsp.buildFilter(
+            enabled: true,
+            gains: const <double>[0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            preampDb: 3,
+          ),
+          'lavfi=[volume=3.00dB,alimiter=limit=0.89:level=0]',
+        );
+      },
+    );
 
     test('una banda activa compensa ganancia y termina en limitador', () {
       final List<double> gains = List<double>.filled(10, 0);

@@ -6,8 +6,11 @@ import '../constants/app_constants.dart';
 import '../di/service_locator.dart';
 import '../services/font_service.dart';
 import '../services/settings_service.dart';
+import '../studio/studio_personalization_service.dart';
+import '../studio/studio_platform.dart';
 import '../theme/font_catalog.dart';
 import '../theme/typography_config.dart';
+import 'app_providers.dart';
 
 /// Servicio de fuentes importadas (el registro real en el motor).
 final fontServiceProvider = Provider<FontService>((ref) => sl<FontService>());
@@ -35,47 +38,50 @@ class FontLibraryController extends StateNotifier<List<ImportedFont>> {
   }
 }
 
-/// Tipografía global persistida en `ui.typography`.
+/// Tipografía global persistida (Polaris Studio: por plataforma).
 final typographyProvider =
     StateNotifierProvider<TypographyController, TypographyConfig>((ref) {
-      return TypographyController(sl<SettingsService>());
+      return TypographyController(
+        ref.watch(settingsServiceProvider),
+        ref.watch(studioPersonalizationServiceProvider),
+      );
     });
 
 class TypographyController extends StateNotifier<TypographyConfig> {
-  TypographyController(this._settings) : super(_read(_settings));
+  TypographyController(this._settings, this._studio)
+    : super(_studio.currentProfileOrDefaults().typography);
 
   final SettingsService _settings;
+  final StudioPersonalizationService _studio;
 
-  static TypographyConfig _read(SettingsService settings) {
-    final String? raw = settings.getString(AppConstants.keyTypography);
-    if (raw == null || raw.isEmpty) return TypographyConfig.defaults;
-    try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! Map<String, Object?>) return TypographyConfig.defaults;
-      return TypographyConfig.fromJson(decoded);
-    } on FormatException {
-      return TypographyConfig.defaults;
-    }
-  }
-
-  void setFamily(String familyId) =>
+  Future<void> setFamily(String familyId) =>
       _update(state.copyWith(familyId: familyId));
 
-  void setScale(double scale) => _update(state.copyWith(scale: scale));
+  Future<void> setScale(double scale) => _update(state.copyWith(scale: scale));
 
-  void setHeadlineWeight(int weight) =>
+  Future<void> setHeadlineWeight(int weight) =>
       _update(state.copyWith(headlineWeight: weight));
 
-  void setMetadataWeight(int weight) =>
+  Future<void> setMetadataWeight(int weight) =>
       _update(state.copyWith(metadataWeight: weight));
 
-  void setLyricsWeight(int weight) =>
+  Future<void> setLyricsWeight(int weight) =>
       _update(state.copyWith(lyricsWeight: weight));
 
-  void reset() => _update(TypographyConfig.defaults);
+  Future<void> reset() => _update(TypographyConfig.defaults);
 
-  void _update(TypographyConfig next) {
+  Future<void> _update(TypographyConfig next) async {
+    if (state == next) return;
     state = next;
-    _settings.setString(AppConstants.keyTypography, jsonEncode(next.toJson()));
+    final StudioPlatform? platform = _studio.resolveCurrentPlatform();
+    if (platform != null) {
+      final profile = _studio.profileFor(platform);
+      await _studio.saveProfile(platform, profile.copyWith(typography: next));
+    }
+    // Legacy key for compatibility/backup fallback.
+    await _settings.setString(
+      AppConstants.keyTypography,
+      jsonEncode(next.toJson()),
+    );
   }
 }

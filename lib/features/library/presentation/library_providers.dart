@@ -15,6 +15,7 @@ import '../domain/folder_tree.dart';
 import '../domain/library_folder.dart';
 import '../domain/library_sort.dart';
 import '../domain/library_view.dart';
+import '../domain/playlist_entry.dart';
 
 final Provider<LibraryRepository> libraryRepositoryProvider =
     Provider<LibraryRepository>((Ref ref) => sl<LibraryRepository>());
@@ -28,6 +29,12 @@ final Provider<PlaylistService> playlistServiceProvider =
 final StreamProvider<List<PlaylistRow>> playlistsProvider =
     StreamProvider<List<PlaylistRow>>((Ref ref) {
       return ref.watch(playlistServiceProvider).watchAll();
+    });
+
+/// Entradas de una lista normal con su id estable, en orden persistido.
+final playlistEntriesProvider = StreamProvider.autoDispose
+    .family<List<PlaylistEntry>, int>((Ref ref, int playlistId) {
+      return ref.watch(playlistServiceProvider).watchEntries(playlistId);
     });
 
 final StateProvider<String> libraryQueryProvider = StateProvider<String>(

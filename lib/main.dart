@@ -7,7 +7,11 @@ import 'package:media_kit/media_kit.dart';
 
 import 'app/app.dart';
 import 'core/constants/app_constants.dart';
+import 'core/database/app_database.dart';
 import 'core/di/service_locator.dart';
+import 'core/services/audio_device_profile_service.dart';
+import 'core/services/audio_engine_service.dart';
+import 'core/services/settings_service.dart';
 import 'core/services/app_mutex.dart';
 import 'core/services/app_shutdown.dart';
 import 'core/services/beta_crash_logger.dart';
@@ -16,6 +20,7 @@ import 'core/services/tray_service.dart';
 import 'core/services/window_service.dart';
 import 'core/theme/theme_tokens.dart';
 import 'core/utils/logger.dart';
+import 'features/equalizer/presentation/equalizer_providers.dart';
 import 'features/online_music/data/online_diagnostics.dart';
 
 Future<void> main() async {
@@ -97,7 +102,22 @@ Future<void> _start() async {
     }
   }
 
-  runApp(const ProviderScope(child: PolarisApp()));
+  // El ecualizador recibe sus dependencias desde el locator en el único punto
+  // de composición de producción. Sus providers no importan service_locator,
+  // de modo que se pueden probar con dobles sin cargar el actualizador.
+  runApp(
+    ProviderScope(
+      overrides: <Override>[
+        equalizerDaoProvider.overrideWithValue(sl<AppDatabase>().eqDao),
+        equalizerSettingsProvider.overrideWithValue(sl<SettingsService>()),
+        equalizerEngineProvider.overrideWithValue(sl<AudioEngineService>()),
+        equalizerProfilesProvider.overrideWithValue(
+          sl<AudioDeviceProfileService>(),
+        ),
+      ],
+      child: const PolarisApp(),
+    ),
+  );
   AppLog.i('App', 'Interfaz iniciada');
 }
 

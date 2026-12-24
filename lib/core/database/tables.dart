@@ -42,6 +42,10 @@ class Tracks extends Table {
   RealColumn get replayGainTrackDb => real().nullable()();
   RealColumn get replayGainAlbumDb => real().nullable()();
 
+  /// Pico lineal ReplayGain (etiquetas REPLAYGAIN_TRACK_PEAK / ALBUM_PEAK).
+  RealColumn get replayGainTrackPeak => real().nullable()();
+  RealColumn get replayGainAlbumPeak => real().nullable()();
+
   BoolColumn get isFavorite => boolean().withDefault(const Constant(false))();
   IntColumn get playCount => integer().withDefault(const Constant(0))();
   IntColumn get skipCount => integer().withDefault(const Constant(0))();

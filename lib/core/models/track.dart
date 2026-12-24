@@ -61,6 +61,8 @@ class Track {
     this.artworkUrl,
     this.replayGainTrackDb,
     this.replayGainAlbumDb,
+    this.replayGainTrackPeak,
+    this.replayGainAlbumPeak,
     this.isFavorite = false,
     this.playCount = 0,
     this.lastPlayedAt,
@@ -137,6 +139,8 @@ class Track {
   final String? artworkUrl;
   final double? replayGainTrackDb;
   final double? replayGainAlbumDb;
+  final double? replayGainTrackPeak;
+  final double? replayGainAlbumPeak;
   final bool isFavorite;
   final int playCount;
   final DateTime? lastPlayedAt;
@@ -188,6 +192,8 @@ class Track {
     artworkPath: resolveArtworkPath(row.artworkPath, row.path),
     replayGainTrackDb: row.replayGainTrackDb,
     replayGainAlbumDb: row.replayGainAlbumDb,
+    replayGainTrackPeak: row.replayGainTrackPeak,
+    replayGainAlbumPeak: row.replayGainAlbumPeak,
     isFavorite: row.isFavorite,
     playCount: row.playCount,
     lastPlayedAt: row.lastPlayedAt,
@@ -217,6 +223,8 @@ class Track {
     DateTime? updatedAt,
     double? replayGainTrackDb,
     double? replayGainAlbumDb,
+    double? replayGainTrackPeak,
+    double? replayGainAlbumPeak,
     Map<String, String>? httpHeaders,
     List<StreamAlternative>? streamAlternatives,
   }) => Track(
@@ -239,6 +247,8 @@ class Track {
     artworkUrl: artworkUrl,
     replayGainTrackDb: replayGainTrackDb ?? this.replayGainTrackDb,
     replayGainAlbumDb: replayGainAlbumDb ?? this.replayGainAlbumDb,
+    replayGainTrackPeak: replayGainTrackPeak ?? this.replayGainTrackPeak,
+    replayGainAlbumPeak: replayGainAlbumPeak ?? this.replayGainAlbumPeak,
     isFavorite: isFavorite ?? this.isFavorite,
     playCount: playCount ?? this.playCount,
     lastPlayedAt: lastPlayedAt ?? this.lastPlayedAt,

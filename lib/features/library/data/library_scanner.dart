@@ -12,9 +12,11 @@ import '../../../core/constants/app_paths.dart';
 import '../../../core/debug/memory_probe.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/services/settings_service.dart';
+import '../../../core/utils/audio_tag_snapshot.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../../core/utils/logger.dart';
 import '../../../core/utils/metadata_text.dart';
+import '../../../core/utils/replay_gain_tags.dart';
 import '../domain/scan_index.dart'
     show FileSignature, ScanIndex, pendingScanPaths;
 
@@ -96,6 +98,7 @@ class _ScannedFile {
     this.artworkPath,
     this.lyrics,
     this.lyricsSynced = false,
+    this.replayGain,
   });
 
   final String path;
@@ -122,6 +125,9 @@ class _ScannedFile {
   final String? artworkPath;
   final String? lyrics;
   final bool lyricsSynced;
+
+  /// null = formato no cubierto o lectura fallida (no tocar lo guardado).
+  final ReplayGainTags? replayGain;
 }
 
 /// Escanea carpetas en isolates y persiste en Drift.
@@ -167,10 +173,21 @@ class LibraryScanner {
     _running = true;
     try {
       final List<String> found = <String>[];
+      bool scanComplete = true;
       for (final String path in paths) {
-        found.addAll(await FileUtils.listAudioFiles(path, recursive: true));
+        final AudioListResult result = await FileUtils.listAudioFiles(
+          path,
+          recursive: true,
+        );
+        found.addAll(result.files);
+        if (!result.complete) scanComplete = false;
       }
       final Set<String> unique = found.toSet();
+      if (!scanComplete) {
+        // Importación parcial: igual que en `scanAll`, se descarta todo antes
+        // de escribir para no confirmar una visión incompleta del disco.
+        return ScanSummary(filesFound: unique.length);
+      }
       if (unique.isEmpty) return const ScanSummary();
       final Set<String> knownPaths = (await _tracks.allPaths()).toSet();
       final ScanIndex index = _readIndex();
@@ -213,13 +230,25 @@ class LibraryScanner {
     try {
       final List<ScanFolderRow> folders = await _folders.getAll();
       final Set<String> found = <String>{};
+      var scanComplete = true;
       for (final ScanFolderRow folder in folders) {
-        found.addAll(
-          await FileUtils.listAudioFiles(
-            folder.path,
-            recursive: folder.recursive,
-          ),
+        final result = await FileUtils.listAudioFiles(
+          folder.path,
+          recursive: folder.recursive,
         );
+        found.addAll(result.files);
+        if (!result.complete) scanComplete = false;
+      }
+      if (!scanComplete) {
+        // La recopilación falló en al menos una ubicación: se descarta el
+        // resultado antes de abrir la transacción. Así un escaneo incompleto
+        // no escribe metadatos, letras, pistas, índice ni `lastScanAt`.
+        AppLog.w(
+          _tag,
+          'Escaneo incompleto: se descartan ${found.length} archivos '
+          'encontrados en las ubicaciones legibles.',
+        );
+        return ScanSummary(filesFound: found.length);
       }
       final Set<String> knownPaths = (await _tracks.allPaths()).toSet();
       final ScanIndex index = force
@@ -231,15 +260,22 @@ class LibraryScanner {
         index: index,
         force: force,
       );
+      // Sin ubicaciones configuradas no hay nada que verificar: borrar todas
+      // las pistas locales sería una limpieza destructiva, no un escaneo.
+      final bool canRemoveMissing =
+          removeMissing && scanComplete && folders.isNotEmpty;
       final ScanSummary summary = await _index(
         found: found,
         pending: pending,
         knownPaths: knownPaths,
         index: index,
-        removeMissing: removeMissing,
+        removeMissing: canRemoveMissing,
+        scanComplete: scanComplete,
       );
-      for (final ScanFolderRow folder in folders) {
-        await _folders.markScanned(folder.id);
+      if (scanComplete) {
+        for (final ScanFolderRow folder in folders) {
+          await _folders.markScanned(folder.id);
+        }
       }
       return summary;
     } finally {
@@ -253,6 +289,7 @@ class LibraryScanner {
     required Set<String> knownPaths,
     required ScanIndex index,
     required bool removeMissing,
+    bool scanComplete = false,
   }) async {
     final Stopwatch watch = Stopwatch()..start();
     int inserted = 0;
@@ -331,6 +368,22 @@ class LibraryScanner {
                   sampleRate: Value(file.sampleRate),
                   format: Value(file.format),
                   fileSize: Value(file.size),
+                  replayGainTrackDb: _replayGainColumn(
+                    file.replayGain,
+                    (ReplayGainTags tags) => tags.trackGainDb,
+                  ),
+                  replayGainAlbumDb: _replayGainColumn(
+                    file.replayGain,
+                    (ReplayGainTags tags) => tags.albumGainDb,
+                  ),
+                  replayGainTrackPeak: _replayGainColumn(
+                    file.replayGain,
+                    (ReplayGainTags tags) => tags.trackPeak,
+                  ),
+                  replayGainAlbumPeak: _replayGainColumn(
+                    file.replayGain,
+                    (ReplayGainTags tags) => tags.albumPeak,
+                  ),
                   artworkPath: artworkPath == null
                       ? const Value<String?>.absent()
                       : Value<String?>(artworkPath),
@@ -383,15 +436,14 @@ class LibraryScanner {
         }
 
         ScanIndex nextIndex = index.withSignatures(scannedSignatures);
-        if (removeMissing && found.isNotEmpty) {
+        if (removeMissing && scanComplete) {
           final int before = await _tracks.count();
           await _tracks.deleteMissingPaths(found);
           final int after = await _tracks.count();
           removed = before - after;
           nextIndex = nextIndex.retainAll(found);
         }
-        if (scannedSignatures.isNotEmpty ||
-            (removeMissing && found.isNotEmpty)) {
+        if (scannedSignatures.isNotEmpty || (removeMissing && scanComplete)) {
           await _persistIndex(nextIndex);
         }
       });
@@ -499,7 +551,12 @@ Future<_ScannedFile?> _parseFile(
     // Una sola llamada asíncrona aporta size y mtime. Antes se hacía aquí un
     // `lengthSync()` y después otro `statSync()` en el hilo principal.
     final FileStat stat = await file.stat();
-    final AudioMetadata metadata = readMetadata(file, getImage: needArtwork);
+    // Una sola lectura del archivo aporta los metadatos comunes y ReplayGain.
+    final AudioTagSnapshot snapshot = readAudioTagSnapshot(
+      file,
+      getImage: needArtwork,
+    );
+    final AudioMetadata metadata = snapshot.metadata;
     final String fallbackTitle = p.basenameWithoutExtension(path);
     final String rawArtist = (metadata.artist ?? '').trim();
     final String rawAlbum = (metadata.album ?? '').trim();
@@ -550,11 +607,26 @@ Future<_ScannedFile?> _parseFile(
       artworkPath: artworkPath,
       lyrics: lyrics.trim().isEmpty ? null : lyrics,
       lyricsSynced: lyrics.contains('['),
+      replayGain: snapshot.replayGain,
     );
   } catch (_) {
     // Formatos sin parser o archivos corruptos: se omiten sin abortar el lote.
     return null;
   }
+}
+
+/// Convierte un campo ReplayGain en el valor de Drift.
+///
+/// - Lectura no realizada o fallida (`tags == null`): `absent`, no se toca la
+///   columna existente.
+/// - Lectura correcta sin etiqueta: `null`, limpia un valor viejo si lo había.
+/// - Lectura correcta con valor: lo guarda.
+Value<double?> _replayGainColumn(
+  ReplayGainTags? tags,
+  double? Function(ReplayGainTags tags) select,
+) {
+  if (tags == null) return const Value<double?>.absent();
+  return Value<double?>(select(tags));
 }
 
 /// Índice de las carátulas ya guardadas en disco, por hash de la ruta.

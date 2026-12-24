@@ -8,82 +8,58 @@ import 'app_providers.dart';
 import 'motion_provider.dart';
 import '../constants/app_constants.dart';
 import '../di/service_locator.dart';
+import '../studio/studio_personalization_service.dart';
+import '../studio/studio_platform.dart';
 import '../services/settings_service.dart';
 import '../services/window_service.dart';
+import '../studio/studio_personalization.dart';
 import '../theme/app_theme_config.dart';
 import '../theme/color_math.dart';
 import '../theme/motion_config.dart';
-import '../utils/logger.dart';
 import '../utils/palette_extractor.dart';
 import '../../features/player/presentation/player_providers.dart';
 
 /// Motor de personalización visual de Polaris.
 ///
 /// Mantiene la [AppThemeConfig] activa y los perfiles guardados por el usuario.
-/// Todo se persiste como JSON en la tabla `settings` de Drift; la UI observa
-/// este provider y se reconstruye en vivo, sin reiniciar.
 class ThemeController extends StateNotifier<ThemeState> {
-  ThemeController(this._settings)
+  factory ThemeController(
+    SettingsService settings, [
+    StudioPersonalizationService? studio,
+  ]) {
+    final StudioPersonalizationService resolved =
+        studio ??
+        (sl.isRegistered<StudioPersonalizationService>() &&
+                sl.isRegistered<SettingsService>() &&
+                identical(sl<SettingsService>(), settings)
+            ? sl<StudioPersonalizationService>()
+            : StudioPersonalizationService(settings));
+    return ThemeController._(settings, resolved);
+  }
+
+  ThemeController._(this._settings, this._studio)
     : super(
         ThemeState(
-          config: _readConfig(_settings),
-          profiles: _readProfiles(_settings),
+          config: _readConfig(_studio),
+          profiles: _readProfiles(_studio),
         ),
       );
 
-  static const String _tag = 'Theme';
-
   final SettingsService _settings;
+  final StudioPersonalizationService _studio;
 
   AppThemeConfig get config => state.config;
   List<CustomThemeProfile> get profiles => state.profiles;
+  StudioPlatform? get _platform => _studio.resolveCurrentPlatform();
 
-  static AppThemeConfig _readConfig(SettingsService settings) {
-    final String? raw = settings.getString(AppConstants.keyThemeConfig);
-    if (raw != null && raw.isNotEmpty) {
-      try {
-        final Object? decoded = jsonDecode(raw);
-        if (decoded is Map<Object?, Object?>) {
-          return AppThemeConfig.fromJson(decoded.cast<String, Object?>());
-        }
-      } catch (error) {
-        AppLog.w(
-          _tag,
-          'Configuración de tema inválida; se usan valores base',
-          error,
-        );
-      }
-    }
-
-    // Compatibilidad con Fase 1: solo existía `theme.accent`.
-    final String legacy = settings.stringOr(AppConstants.keyAccentColor, '');
-    if (legacy.isNotEmpty) {
-      final String hex = legacy.replaceFirst('0x', '').replaceFirst('#', '');
-      final int? value = int.tryParse(hex, radix: 16);
-      if (value != null) {
-        return AppThemeConfig.defaults.copyWith(accent: Color(value));
-      }
-    }
-    return AppThemeConfig.defaults;
+  static AppThemeConfig _readConfig(StudioPersonalizationService studio) {
+    return studio.currentProfileOrDefaults().theme;
   }
 
-  static List<CustomThemeProfile> _readProfiles(SettingsService settings) {
-    final String? raw = settings.getString(AppConstants.keyThemeProfiles);
-    if (raw == null || raw.isEmpty) return const <CustomThemeProfile>[];
-    try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! List<Object?>) return const <CustomThemeProfile>[];
-      return decoded
-          .whereType<Map<Object?, Object?>>()
-          .map(
-            (Map<Object?, Object?> json) =>
-                CustomThemeProfile.fromJson(json.cast<String, Object?>()),
-          )
-          .toList(growable: false);
-    } catch (error) {
-      AppLog.w(_tag, 'Perfiles de tema inválidos; se ignoran', error);
-      return const <CustomThemeProfile>[];
-    }
+  static List<CustomThemeProfile> _readProfiles(
+    StudioPersonalizationService studio,
+  ) {
+    return studio.currentProfileOrDefaults().themeProfiles;
   }
 
   /// Aplica uno de los tres temas base con un solo toque.
@@ -304,17 +280,30 @@ class ThemeController extends StateNotifier<ThemeState> {
 
   Future<void> _persist(AppThemeConfig next) async {
     state = state.copyWith(config: next);
+    final StudioPlatform? platform = _platform;
+    if (platform != null) {
+      final StudioPlatformProfile current = _studio.profileFor(platform);
+      final StudioPlatformProfile updated = current.copyWith(theme: next);
+      await _studio.saveProfile(platform, updated);
+    }
+    // Compatibilidad legacy (pantallas/backups antiguos) para plataforma actual.
     await _settings.setString(
       AppConstants.keyThemeConfig,
       jsonEncode(next.toJson()),
     );
-    // Se mantiene la clave antigua para que otras pantallas/backups sigan
-    // leyendo el acento sin migraciones adicionales.
     await _settings.setString(AppConstants.keyAccentColor, _hex(next.accent));
   }
 
-  Future<void> _persistProfiles(List<CustomThemeProfile> profiles) {
-    return _settings.setString(
+  Future<void> _persistProfiles(List<CustomThemeProfile> profiles) async {
+    final StudioPlatform? platform = _platform;
+    if (platform != null) {
+      final StudioPlatformProfile current = _studio.profileFor(platform);
+      final StudioPlatformProfile updated = current.copyWith(
+        themeProfiles: profiles,
+      );
+      await _studio.saveProfile(platform, updated);
+    }
+    await _settings.setString(
       AppConstants.keyThemeProfiles,
       jsonEncode(
         profiles.map((CustomThemeProfile profile) => profile.toJson()).toList(),
@@ -338,10 +327,11 @@ final StateNotifierProvider<ThemeController, ThemeState>
 themeControllerProvider = StateNotifierProvider<ThemeController, ThemeState>((
   Ref ref,
 ) {
-  return ThemeController(sl<SettingsService>());
+  return ThemeController(
+    ref.watch(settingsServiceProvider),
+    ref.watch(studioPersonalizationServiceProvider),
+  );
 });
-
-/// Atajo para widgets que solo necesitan la configuración activa.
 final Provider<AppThemeConfig> themeConfigProvider = Provider<AppThemeConfig>((
   Ref ref,
 ) {

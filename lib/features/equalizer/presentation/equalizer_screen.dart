@@ -6,7 +6,7 @@ import '../../../core/models/equalizer_config.dart';
 import '../../../core/models/equalizer_preset.dart';
 import '../../../core/theme/motion_config.dart';
 import '../../../core/theme/theme_tokens.dart';
-import '../../../shared/widgets/motion_scope.dart';
+import '../../../shared/widgets/motion_scope_context.dart';
 import '../domain/equalizer_controller.dart';
 import 'eq_curve_painter.dart';
 import 'equalizer_providers.dart';
@@ -30,112 +30,166 @@ class EqualizerScreen extends ConsumerWidget {
     );
     final bool backend = ref.watch(equalizerBackendAvailableProvider);
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 20, 24, 120),
-      children: <Widget>[
-        Row(
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        // En ventanas amplias la columna se centra con un ancho legible; en
+        // pantallas estrechas conserva 24 px de margen y desplazamiento
+        // horizontal donde hace falta (bandas, chips y curva).
+        final double horizontal = constraints.maxWidth > 1128
+            ? (constraints.maxWidth - 1080) / 2
+            : 24;
+        return ListView(
+          padding: EdgeInsets.fromLTRB(horizontal, 20, horizontal, 120),
           children: <Widget>[
-            Expanded(
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Ecualizador',
+                        style: Theme.of(context).textTheme.headlineMedium
+                            ?.copyWith(fontSize: 30),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${state.config.frequencies.length} bandas · '
+                        '${state.mode.label} · '
+                        '${state.sub.enabled ? 'sub' : 'sin sub'}',
+                        style: TextStyle(color: context.inkAlpha(0.54)),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(value: state.enabled, onChanged: controller.setEnabled),
+              ],
+            ),
+            const SizedBox(height: 14),
+            if (backend)
+              _DspStatus(
+                enabled: state.enabled,
+                mode: state.mode,
+                subEnabled: state.sub.enabled,
+                pure: state.pure,
+                degraded: state.dspDegraded,
+              )
+            else
+              const _DspNotice(),
+            const SizedBox(height: 10),
+            _DeviceProfileCard(state: state, controller: controller),
+            const SizedBox(height: 10),
+            _PresetSelector(state: state, controller: controller),
+            const SizedBox(height: 16),
+            // En pantallas muy estrechas el selector puede desplazarse en
+            // horizontal en vez de desbordar la fila.
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SegmentedButton<EqMode>(
+                  segments: const <ButtonSegment<EqMode>>[
+                    ButtonSegment<EqMode>(
+                      value: EqMode.graphic,
+                      label: Text('Gráfico'),
+                      icon: Icon(Icons.bar_chart_rounded, size: 16),
+                    ),
+                    ButtonSegment<EqMode>(
+                      value: EqMode.parametric,
+                      label: Text('Paramétrico'),
+                      icon: Icon(Icons.tune_rounded, size: 16),
+                    ),
+                  ],
+                  selected: <EqMode>{state.mode},
+                  onSelectionChanged: (Set<EqMode> selection) {
+                    if (selection.isEmpty) return;
+                    controller.setMode(selection.first);
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            EqCurveView(
+              config: state.config,
+              active: state.enabled && !state.pure,
+            ),
+            const SizedBox(height: 14),
+            if (state.mode == EqMode.graphic)
+              _GraphicPanel(state: state, controller: controller)
+            else
+              ParametricEqView(
+                filters: state.filters,
+                onFilterChanged: controller.setParametricFilter,
+                onAdd: controller.addParametricFilter,
+                onRemove: controller.removeParametricFilter,
+              ),
+            const SizedBox(height: 14),
+            // El preamp es independiente del modo: debe estar también al
+            // ajustar filtros paramétricos, no solo en el ecualizador gráfico.
+            Container(
+              padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
+              decoration: context.tokens.panelDecoration(
+                radius: context.tokens.tileRadius + 4,
+                elevated: false,
+              ),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  Text(
-                    'Ecualizador',
-                    style: Theme.of(context).textTheme.headlineMedium
-                        ?.copyWith(fontSize: 30),
+                  _PreampControl(
+                    value: state.preampDb,
+                    onChanged: controller.setPreamp,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${state.config.frequencies.length} bandas · '
-                    '${state.mode.label} · '
-                    '${state.sub.enabled ? 'sub' : 'sin sub'}',
-                    style: TextStyle(color: context.inkAlpha(0.54)),
-                  ),
+                  const SizedBox(height: 8),
+                  const _ProtectionNote(),
                 ],
               ),
             ),
-            Switch(value: state.enabled, onChanged: controller.setEnabled),
-          ],
-        ),
-        const SizedBox(height: 14),
-        if (backend)
-          _DspStatus(
-            enabled: state.enabled,
-            mode: state.mode,
-            subEnabled: state.sub.enabled,
-            pure: state.pure,
-            degraded: state.dspDegraded,
-          )
-        else
-          const _DspNotice(),
-        const SizedBox(height: 10),
-        _DeviceProfileCard(state: state, controller: controller),
-        const SizedBox(height: 10),
-        _PresetSelector(state: state, controller: controller),
-        const SizedBox(height: 16),
-        SegmentedButton<EqMode>(
-          segments: const <ButtonSegment<EqMode>>[
-            ButtonSegment<EqMode>(
-              value: EqMode.graphic,
-              label: Text('Gráfico'),
-              icon: Icon(Icons.bar_chart_rounded, size: 16),
+            const SizedBox(height: 14),
+            SubharmonicControl(
+              settings: state.sub,
+              onChanged: (SubHarmonicSettings value) => controller.setSub(
+                enabled: value.enabled,
+                mix: value.mix,
+                crossoverHz: value.crossoverHz,
+              ),
             ),
-            ButtonSegment<EqMode>(
-              value: EqMode.parametric,
-              label: Text('Paramétrico'),
-              icon: Icon(Icons.tune_rounded, size: 16),
+            const SizedBox(height: 18),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  onPressed: () => _saveAs(context, controller),
+                  icon: const Icon(Icons.save_outlined, size: 18),
+                  label: const Text('Guardar perfil'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _managePresets(context, controller),
+                  icon: const Icon(Icons.tune_rounded, size: 18),
+                  label: const Text('Gestionar perfiles'),
+                ),
+                TextButton.icon(
+                  onPressed: controller.resetBands,
+                  icon: const Icon(Icons.compress_rounded, size: 18),
+                  label: const Text('Restablecer bandas'),
+                ),
+                TextButton.icon(
+                  onPressed: controller.reset,
+                  icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                  label: const Text('Restablecer todo'),
+                ),
+              ],
             ),
-          ],
-          selected: <EqMode>{state.mode},
-          onSelectionChanged: (Set<EqMode> selection) {
-            if (selection.isEmpty) return;
-            controller.setMode(selection.first);
-          },
-        ),
-        const SizedBox(height: 14),
-        EqCurveView(config: state.config, active: state.enabled && !state.pure),
-        const SizedBox(height: 14),
-        if (state.mode == EqMode.graphic)
-          _GraphicPanel(state: state, controller: controller)
-        else
-          ParametricEqView(
-            filters: state.filters,
-            onFilterChanged: controller.setParametricFilter,
-            onAdd: controller.addParametricFilter,
-            onRemove: controller.removeParametricFilter,
-          ),
-        const SizedBox(height: 14),
-        SubharmonicControl(
-          settings: state.sub,
-          onChanged: (SubHarmonicSettings value) => controller.setSub(
-            enabled: value.enabled,
-            mix: value.mix,
-            crossoverHz: value.crossoverHz,
-          ),
-        ),
-        const SizedBox(height: 18),
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: <Widget>[
-            OutlinedButton.icon(
-              onPressed: () => _saveAs(context, controller),
-              icon: const Icon(Icons.save_outlined, size: 18),
-              label: const Text('Guardar perfil'),
-            ),
-            TextButton.icon(
-              onPressed: controller.reset,
-              icon: const Icon(Icons.restart_alt_rounded, size: 18),
-              label: const Text('Restablecer'),
+            const SizedBox(height: 16),
+            Text(
+              'Los presets de fábrica no se modifican: al editar una curva se '
+              'crea una copia personalizada. Usa «Gestionar perfiles» para '
+              'renombrar, duplicar o eliminar los tuyos.',
+              style: TextStyle(fontSize: 11, color: context.inkAlpha(0.45)),
             ),
           ],
-        ),
-        const SizedBox(height: 18),
-        Text(
-          'Pulsación larga: borrar perfil propio',
-          style: TextStyle(fontSize: 11, color: context.inkAlpha(0.45)),
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -143,42 +197,400 @@ class EqualizerScreen extends ConsumerWidget {
     BuildContext context,
     EqualizerController controller,
   ) async {
-    final TextEditingController name = TextEditingController();
-    final bool? accepted = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('Guardar perfil'),
-        content: TextField(
-          controller: name,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Nombre del perfil',
-            hintText: 'Mi firma sonora',
-          ),
-          onSubmitted: (String _) => Navigator.pop(context, true),
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
+    final String? raw = await _promptName(
+      context,
+      title: 'Guardar perfil',
+      confirmLabel: 'Guardar',
     );
-    if (accepted == true && name.text.trim().isNotEmpty) {
-      await controller.saveAs(name.text);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Perfil “${name.text.trim()}” guardado')),
-        );
+    final String name = (raw ?? '').trim();
+    if (name.isEmpty) return;
+
+    PresetSaveResult result = await controller.saveAs(name);
+    if (result == PresetSaveResult.conflict && context.mounted) {
+      final bool overwrite = await _confirmOverwrite(context, name);
+      if (overwrite) {
+        result = await controller.saveAs(name, overwrite: true);
+      } else {
+        return;
       }
     }
-    name.dispose();
+    if (!context.mounted) return;
+    final String message = switch (result) {
+      PresetSaveResult.saved => 'Perfil “$name” guardado',
+      PresetSaveResult.overwritten => 'Perfil “$name” actualizado',
+      PresetSaveResult.conflict => 'Ya existe un perfil con ese nombre',
+      PresetSaveResult.reservedName =>
+        'Ese nombre está reservado. Elige otro para tu perfil',
+      PresetSaveResult.emptyName => 'El nombre no puede estar vacío',
+    };
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
+
+  Future<void> _managePresets(
+    BuildContext context,
+    EqualizerController controller,
+  ) async {
+    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(
+      context,
+    );
+    final Color surface = context.tokens.panelOverlay;
+    final Color border = context.tokens.panelBorder;
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) => Dialog(
+        backgroundColor: surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: border),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520, maxHeight: 620),
+          child: Consumer(
+            builder: (BuildContext context, WidgetRef ref, Widget? _) {
+              final EqualizerState state = ref.watch(
+                equalizerControllerProvider,
+              );
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 8, 8),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              const Text(
+                                'Perfiles de ecualización',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${state.presets.length} perfiles · toca ⋮ para '
+                                'aplicar, renombrar, duplicar o eliminar',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: context.inkAlpha(0.54),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Cerrar',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      itemCount: state.presets.length,
+                      separatorBuilder: (_, _) =>
+                          Divider(height: 1, color: context.inkAlpha(0.06)),
+                      itemBuilder: (BuildContext context, int index) {
+                        final EqualizerPreset preset = state.presets[index];
+                        final bool selected =
+                            preset.name == state.selectedPreset;
+                        return ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.only(
+                            left: 16,
+                            right: 4,
+                          ),
+                          leading: Icon(
+                            preset.isBuiltIn
+                                ? Icons.lock_outline_rounded
+                                : Icons.tune_rounded,
+                            size: 18,
+                            color: selected
+                                ? context.tokens.accent
+                                : context.inkAlpha(0.54),
+                          ),
+                          title: Text(
+                            preset.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: selected || preset.isBuiltIn
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                          subtitle: Text(
+                            preset.isBuiltIn
+                                ? 'Fábrica'
+                                : selected
+                                ? 'Personalizado · en uso'
+                                : 'Personalizado',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: context.inkAlpha(0.54),
+                            ),
+                          ),
+                          trailing: PopupMenuButton<String>(
+                            tooltip: 'Opciones de ${preset.name}',
+                            color: surface,
+                            icon: Icon(
+                              Icons.more_vert_rounded,
+                              color: context.inkAlpha(0.62),
+                            ),
+                            onSelected: (String action) async {
+                              switch (action) {
+                                case 'apply':
+                                  Navigator.of(context).pop();
+                                  await controller.applyPreset(preset.name);
+                                case 'rename':
+                                  final String? name = await _promptName(
+                                    context,
+                                    title: 'Renombrar perfil',
+                                    initial: preset.name,
+                                    confirmLabel: 'Renombrar',
+                                  );
+                                  if (name == null) return;
+                                  final PresetActionResult result =
+                                      await controller.renamePreset(
+                                        preset,
+                                        name,
+                                      );
+                                  if (result != PresetActionResult.ok) {
+                                    messenger?.showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          _presetActionMessage(result),
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                case 'duplicate':
+                                  final String? name = await controller
+                                      .duplicatePreset(preset);
+                                  if (!context.mounted) return;
+                                  Navigator.of(context).pop();
+                                  if (name != null) {
+                                    messenger?.showSnackBar(
+                                      SnackBar(
+                                        content: Text('Perfil “$name” creado'),
+                                      ),
+                                    );
+                                  }
+                                case 'delete':
+                                  final bool confirmed =
+                                      await _confirmDeletePreset(
+                                        context,
+                                        preset,
+                                      ) ??
+                                      false;
+                                  if (confirmed) {
+                                    await controller.deletePreset(preset);
+                                  }
+                              }
+                            },
+                            itemBuilder: (BuildContext context) =>
+                                <PopupMenuEntry<String>>[
+                                  const PopupMenuItem<String>(
+                                    value: 'apply',
+                                    child: _PresetMenuRow(
+                                      icon: Icons.play_arrow_rounded,
+                                      label: 'Aplicar',
+                                    ),
+                                  ),
+                                  if (!preset.isBuiltIn)
+                                    const PopupMenuItem<String>(
+                                      value: 'rename',
+                                      child: _PresetMenuRow(
+                                        icon: Icons.edit_outlined,
+                                        label: 'Renombrar',
+                                      ),
+                                    ),
+                                  const PopupMenuItem<String>(
+                                    value: 'duplicate',
+                                    child: _PresetMenuRow(
+                                      icon: Icons.copy_rounded,
+                                      label: 'Duplicar',
+                                    ),
+                                  ),
+                                  if (!preset.isBuiltIn)
+                                    const PopupMenuItem<String>(
+                                      value: 'delete',
+                                      child: _PresetMenuRow(
+                                        icon: Icons.delete_outline_rounded,
+                                        label: 'Eliminar',
+                                      ),
+                                    ),
+                                ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<bool> _confirmOverwrite(BuildContext context, String name) async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (BuildContext context) => AlertDialog(
+            title: const Text('Sobrescribir perfil'),
+            content: Text(
+              'Ya tienes un perfil llamado “$name”. ¿Quieres reemplazar su '
+              'curva por la actual?',
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Sobrescribir'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+}
+
+Future<String?> _promptName(
+  BuildContext context, {
+  required String title,
+  required String confirmLabel,
+  String initial = '',
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (BuildContext context) => _NamePromptDialog(
+      title: title,
+      confirmLabel: confirmLabel,
+      initial: initial,
+    ),
+  );
+}
+
+/// Diálogo con su propio controlador de texto.
+///
+/// El controlador se libera en [dispose], cuando la ruta ya terminó su
+/// animación de cierre; liberarlo justo al completar el `Future` de
+/// `showDialog` dejaba el `TextField` usando un controlador ya destruido.
+class _NamePromptDialog extends StatefulWidget {
+  const _NamePromptDialog({
+    required this.title,
+    required this.confirmLabel,
+    required this.initial,
+  });
+
+  final String title;
+  final String confirmLabel;
+  final String initial;
+
+  @override
+  State<_NamePromptDialog> createState() => _NamePromptDialogState();
+}
+
+class _NamePromptDialogState extends State<_NamePromptDialog> {
+  late final TextEditingController _name = TextEditingController(
+    text: widget.initial,
+  );
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _name,
+        autofocus: true,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: const InputDecoration(
+          labelText: 'Nombre del perfil',
+          hintText: 'Mi firma sonora',
+        ),
+        onSubmitted: (String value) => Navigator.pop(context, value),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _name.text),
+          child: Text(widget.confirmLabel),
+        ),
+      ],
+    );
+  }
+}
+
+Future<bool?> _confirmDeletePreset(
+  BuildContext context,
+  EqualizerPreset preset,
+) {
+  return showDialog<bool>(
+    context: context,
+    builder: (BuildContext context) => AlertDialog(
+      title: const Text('Eliminar perfil'),
+      content: Text('¿Eliminar el perfil “${preset.name}”?'),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Eliminar'),
+        ),
+      ],
+    ),
+  );
+}
+
+String _presetActionMessage(PresetActionResult result) => switch (result) {
+  PresetActionResult.emptyName => 'El nombre no puede estar vacío',
+  PresetActionResult.reservedName =>
+    'Ese nombre está reservado o pertenece a un preset de fábrica',
+  PresetActionResult.duplicateName => 'Ya existe un perfil con ese nombre',
+  PresetActionResult.builtIn =>
+    'Los presets de fábrica no se pueden renombrar ni eliminar',
+  PresetActionResult.notFound => 'El perfil ya no existe',
+  PresetActionResult.ok => '',
+};
+
+class _PresetMenuRow extends StatelessWidget {
+  const _PresetMenuRow({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[
+      Icon(icon, size: 18),
+      const SizedBox(width: 12),
+      Text(label),
+    ],
+  );
 }
 
 class _GraphicPanel extends StatelessWidget {
@@ -254,11 +666,6 @@ class _GraphicPanel extends StatelessWidget {
               icon: const Icon(Icons.add_rounded, size: 16),
               label: const Text('Añadir banda'),
             ),
-          ),
-          const Divider(height: 16),
-          _PreampControl(
-            value: state.preampDb,
-            onChanged: controller.setPreamp,
           ),
         ],
       ),
@@ -534,13 +941,31 @@ class _PresetSelector extends StatelessWidget {
         style: TextStyle(color: context.inkAlpha(0.54)),
       );
     }
+    final bool customSelected = !state.presets.any(
+      (EqualizerPreset preset) => preset.name == state.selectedPreset,
+    );
     return SizedBox(
       height: 42,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        itemCount: state.presets.length,
+        itemCount: state.presets.length + (customSelected ? 1 : 0),
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (BuildContext context, int index) {
+          if (customSelected && index == state.presets.length) {
+            return Tooltip(
+              message: 'Curva editada sin guardar: el preset original no ha cambiado',
+              child: ChoiceChip(
+                label: const Text('Personalizado'),
+                selected: true,
+                onSelected: null,
+                selectedColor: context.tokens.accent.withValues(alpha: 0.24),
+                labelStyle: TextStyle(
+                  color: context.tokens.accent,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            );
+          }
           final EqualizerPreset preset = state.presets[index];
           final bool selected = preset.name == state.selectedPreset;
           return GestureDetector(
@@ -655,12 +1080,18 @@ class _BandSlider extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              Text(
-                _gainLabel,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: gain == 0 ? context.inkAlpha(0.54) : accent,
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    _gainLabel,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: gain == 0 ? context.inkAlpha(0.54) : accent,
+                    ),
+                  ),
                 ),
               ),
               if (onRemove != null)
@@ -724,9 +1155,16 @@ class _BandSlider extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 4),
-          Text(
-            _frequencyLabel,
-            style: TextStyle(fontSize: 10, color: context.inkAlpha(0.54)),
+          SizedBox(
+            width: 58,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                _frequencyLabel,
+                maxLines: 1,
+                style: TextStyle(fontSize: 10, color: context.inkAlpha(0.54)),
+              ),
+            ),
           ),
           const SizedBox(height: 4),
           // Medidor centrado en 0 dB: refuerzo a la derecha, recorte a la
@@ -788,6 +1226,36 @@ class _PreampControl extends StatelessWidget {
         formatter: (double v) =>
             '${v > 0 ? '+' : ''}${v.toStringAsFixed(1)} dB',
       ),
+    );
+  }
+}
+
+/// Límites reales del anti-clip, visibles para el usuario.
+class _ProtectionNote extends StatelessWidget {
+  const _ProtectionNote();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Icon(Icons.shield_outlined, size: 14, color: context.inkAlpha(0.45)),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'Anti-clip: margen de 1 dB y limitador final (techo 0,89) cuando hay '
+            'filtros, sub o preamp positivo; el preamp negativo no lo necesita. '
+            'ReplayGain y volumen de la app se aplican aparte y se limitan al '
+            '100 %. Tope de atenuación automática: 24 dB; no mide picos entre '
+            'muestras.',
+            style: TextStyle(
+              fontSize: 10.5,
+              height: 1.35,
+              color: context.inkAlpha(0.52),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

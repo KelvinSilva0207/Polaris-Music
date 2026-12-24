@@ -8,10 +8,7 @@ dynamicIslandControllerProvider =
     StateNotifierProvider<DynamicIslandController, DynamicIslandState>((
       Ref ref,
     ) {
-      final DynamicIslandController controller = DynamicIslandController(
-        settings: sl(),
-        engine: sl(),
-      );
-      ref.onDispose(controller.dispose);
-      return controller;
+      // StateNotifierProvider ya libera el notificador al desmontarse; registrar
+      // un segundo onDispose provocaría un doble dispose en modo debug.
+      return DynamicIslandController(settings: sl(), engine: sl());
     });

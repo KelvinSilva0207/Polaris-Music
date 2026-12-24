@@ -15,6 +15,7 @@ import '../core/theme/compact_theme_scope.dart';
 import '../core/theme/theme_tokens.dart';
 import '../core/utils/logger.dart';
 import '../features/dynamic_island/presentation/dynamic_island_overlay.dart';
+import '../features/equalizer/presentation/equalizer_providers.dart';
 import '../features/library/presentation/library_providers.dart';
 import '../features/library/presentation/library_screen.dart';
 import '../features/online_music/presentation/online_music_screen.dart';
@@ -85,6 +86,10 @@ class _AppShellState extends ConsumerState<AppShell>
         child: SettingsScreen(onNavigate: _goToSection),
       ),
     ];
+    // Carga el EQ al arrancar aunque la primera pantalla visible no sea el
+    // reproductor (modo mini/isla): la configuración guardada debe sonar desde
+    // la primera pista y no solo tras abrir Ajustes o el ecualizador.
+    ref.read(equalizerControllerProvider);
     WidgetsBinding.instance.addPostFrameCallback((Duration _) {
       if (!mounted) return;
       // Reanuda la última canción, posición exacta, cola y playlist activa.

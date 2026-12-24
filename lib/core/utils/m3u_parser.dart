@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
@@ -51,10 +53,18 @@ class M3uDocument {
         continue;
       }
       String location = line;
-      // Las URLs (http, file:, content:) no se tocan; las rutas relativas sí.
-      final bool isUrl =
-          location.contains('://') || location.startsWith('file:');
-      if (!isUrl && basePath != null && !p.isAbsolute(location)) {
+      // `file:` se convierte a ruta local; el resto de URLs se conservan.
+      if (location.startsWith('file:')) {
+        try {
+          location = Uri.parse(location).toFilePath();
+        } catch (_) {
+          // Se conserva la línea original si no se puede decodificar.
+        }
+      }
+      if (!location.startsWith('http') &&
+          !location.startsWith('content:') &&
+          basePath != null &&
+          !p.isAbsolute(location)) {
         location = p.normalize(p.join(basePath, location));
       }
       if (keep != null && !keep(location)) {
@@ -78,7 +88,14 @@ class M3uDocument {
   }) async {
     final File file = File(filePath);
     if (!await file.exists()) return M3uDocument(const <M3uEntry>[]);
-    final String content = await file.readAsString();
+    final Uint8List bytes = await file.readAsBytes();
+    String content;
+    try {
+      content = utf8.decode(bytes);
+    } catch (_) {
+      // Compatibilidad con M3U heredados en Latin-1/Windows-1252.
+      content = latin1.decode(bytes);
+    }
     return M3uDocument.parse(
       content,
       basePath: p.dirname(filePath),
@@ -100,7 +117,7 @@ class M3uDocument {
   }
 
   Future<File> write(String filePath) =>
-      File(filePath).writeAsString(serialize());
+      File(filePath).writeAsString(serialize(), encoding: utf8, flush: true);
 }
 
 /// `LineSplitter` local para no arrastrar `dart:convert` en este módulo.

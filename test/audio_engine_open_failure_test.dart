@@ -117,13 +117,15 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  Future<(AudioEngineService, _RecordingPlatform, _MemoryFilterSink)>
-  build() async {
+  Future<(AudioEngineService, _RecordingPlatform, _MemoryFilterSink)> build({
+    LocalAccessRefresher? refreshLocalAccess,
+  }) async {
     final _RecordingPlatform platform = _RecordingPlatform();
     final _MemoryFilterSink sink = _MemoryFilterSink();
     final AudioEngineService engine = AudioEngineService(
       player: Player(platformPlayer: platform),
       filterSink: sink,
+      refreshLocalAccess: refreshLocalAccess,
     );
     addTearDown(engine.dispose);
     await engine.initialize();
@@ -236,4 +238,213 @@ void main() {
     await pumpEvents();
     expect(engine.state.error, contains(first.title));
   });
+
+  group('clasificación de errores', () {
+    test('archivo inexistente y falta de permisos son apertura', () {
+      expect(
+        AudioEngineService.classifyPlaybackError(
+          'Failed to open /music/a.mp3: No such file or directory',
+        ),
+        PlaybackErrorKind.open,
+      );
+      expect(
+        AudioEngineService.classifyPlaybackError(
+          'Can not open /music/a.mp3: Permission denied',
+        ),
+        PlaybackErrorKind.open,
+      );
+      // Un número dentro del nombre del archivo no lo convierte en stream.
+      expect(
+        AudioEngineService.classifyPlaybackError(
+          'Failed to open /music/Track 404.mp3: No such file or directory',
+        ),
+        PlaybackErrorKind.open,
+      );
+      // mpv prefija también las URLs con "Failed to open": es un fallo de
+      // apertura recuperable para la cola online.
+      expect(
+        AudioEngineService.classifyPlaybackError(
+          'Failed to open https://googlevideo.com/videoplayback?id=abc',
+        ),
+        PlaybackErrorKind.open,
+      );
+    });
+
+    test('archivo corrupto y fallo de decodificación se reconocen', () {
+      const List<String> messages = <String>[
+        'Failed to recognize file format.',
+        'Invalid data found when processing input',
+        'moov atom not found',
+        'Could not open codec.',
+        'Error decoding audio: invalid frame',
+        'Does not contain any stream',
+      ];
+      for (final String message in messages) {
+        expect(
+          AudioEngineService.classifyPlaybackError(message),
+          PlaybackErrorKind.decode,
+          reason: message,
+        );
+      }
+    });
+
+    test('los fallos de infraestructura no son archivos corruptos', () {
+      const List<String> messages = <String>[
+        'AO: [wasapi] Failed to initialize audio output',
+        'Could not open audio device: device busy',
+        'Out of memory',
+        'Failed to create thread',
+      ];
+      for (final String message in messages) {
+        expect(
+          AudioEngineService.classifyPlaybackError(message),
+          PlaybackErrorKind.infrastructure,
+          reason: message,
+        );
+      }
+    });
+
+    test('un error genérico no se clasifica como archivo inválido', () {
+      const List<String> messages = <String>[
+        'Bad state: mpv no disponible',
+        'Null check operator used on a null value',
+        'RangeError (index): Invalid value',
+        'Algo inesperado ocurrió',
+      ];
+      for (final String message in messages) {
+        expect(
+          AudioEngineService.classifyPlaybackError(message),
+          PlaybackErrorKind.unknown,
+          reason: message,
+        );
+      }
+    });
+
+    test('los fallos de red y HTTP se clasifican como stream', () {
+      expect(
+        AudioEngineService.classifyPlaybackError('HTTP error 404'),
+        PlaybackErrorKind.stream,
+      );
+      expect(
+        AudioEngineService.classifyPlaybackError('404 Not Found'),
+        PlaybackErrorKind.stream,
+      );
+      expect(
+        AudioEngineService.classifyPlaybackError('Connection refused'),
+        PlaybackErrorKind.stream,
+      );
+    });
+  });
+
+  test('un archivo inexistente se retiene sin avanzar la cola', () async {
+    final (engine, platform, _) = await build();
+    await engine.setQueue(<Track>[broken, second], autoPlay: true);
+    await pumpEvents();
+
+    expect(engine.state.currentTrack?.id, broken.id);
+    expect(engine.state.playing, isFalse);
+    expect(engine.state.error, contains(broken.title));
+    expect(engine.state.error, isNot(contains(dir.path)));
+    expect(platform.calls, isNot(contains('jump:1')));
+  });
+
+  test('un archivo vacío o corrupto retiene la pista', () async {
+    final Track empty = Track(
+      id: 9,
+      path: '${dir.path}${Platform.pathSeparator}vacia.mp3',
+      title: 'Vacía',
+      artist: 'Artista',
+      album: 'Álbum',
+      durationMs: 1000,
+    );
+    await File(empty.path).writeAsBytes(const <int>[]);
+    final (engine, platform, _) = await build();
+    await engine.setQueue(<Track>[empty, second], autoPlay: true);
+    await pumpEvents();
+    platform.calls.clear();
+
+    platform.emit('Failed to recognize file format.');
+    await pumpEvents();
+
+    expect(engine.state.index, 0);
+    expect(engine.state.currentTrack?.id, empty.id);
+    expect(engine.state.playing, isFalse);
+    expect(engine.state.error, contains(empty.title));
+    expect(platform.calls, contains('pause'));
+    expect(platform.calls, isNot(contains('jump:1')));
+  });
+
+  test('un error de decodificación retiene la pista y no salta', () async {
+    final (engine, platform, _) = await build();
+
+    platform.emit('Could not open codec.');
+    await pumpEvents();
+
+    expect(engine.state.currentTrack?.id, first.id);
+    expect(engine.state.playing, isFalse);
+    expect(engine.state.error, contains(first.title));
+    expect(platform.calls, contains('pause'));
+    expect(platform.calls, isNot(contains('jump:1')));
+  });
+
+  test(
+    'un fallo de infraestructura no se trata como archivo inválido',
+    () async {
+      final (engine, platform, _) = await build();
+
+      platform.emit('AO: [wasapi] Failed to initialize audio output');
+      await pumpEvents();
+
+      expect(engine.state.currentTrack?.id, first.id);
+      expect(engine.state.playing, isTrue);
+      expect(engine.state.error, contains('salida de audio'));
+      expect(engine.state.error, isNot(contains(first.title)));
+      expect(platform.calls, isNot(contains('pause')));
+      expect(platform.calls, isNot(contains('jump:1')));
+    },
+  );
+
+  test('la cola continúa tras una pista inválida', () async {
+    final (engine, platform, _) = await build();
+    platform.emit('Invalid data found when processing input');
+    await pumpEvents();
+    expect(engine.state.playing, isFalse);
+
+    platform.calls.clear();
+    await engine.next();
+    await pumpEvents();
+
+    expect(engine.state.index, 1);
+    expect(engine.state.currentTrack?.id, second.id);
+    expect(engine.state.error, isNull);
+    expect(engine.state.playing, isTrue);
+    expect(platform.calls, contains('jump:1'));
+    expect(platform.calls, contains('play'));
+  });
+
+  test(
+    'un archivo corrupto no se reabre aunque el acceso se renueve',
+    () async {
+      final (engine, platform, _) = await build(
+        refreshLocalAccess: () async => true,
+      );
+      final int opensBefore = platform.calls
+          .where((String call) => call == 'open')
+          .length;
+
+      for (int i = 0; i < 4; i++) {
+        platform.emit('Invalid data found when processing input');
+        await pumpEvents();
+      }
+
+      expect(
+        platform.calls.where((String call) => call == 'open').length,
+        opensBefore,
+      );
+      expect(platform.calls.where((String call) => call == 'pause').length, 1);
+      expect(engine.state.index, 0);
+      expect(engine.state.currentTrack?.id, first.id);
+      expect(engine.state.error, contains(first.title));
+    },
+  );
 }

@@ -123,7 +123,36 @@ jobs:
           cp dist/polaris-music-windows-installer/Polaris-Music-Setup-*.exe out/
           cp dist/polaris-music-windows-x64/polaris-music-windows-x64.zip out/
           cp dist/polaris-music-android/app-release.apk out/polaris-music-android.apk
+      - name: Generate SHA-256 checksums
+        working-directory: out
+        run: sha256sum * > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*
           generate_release_notes: true
+          body: |
+            ## Polaris Music 1.4.0+21
+
+            ### Audio y DSP
+            - DSP de ecualización con fallback seguro cuando el backend reducido no está disponible (`AUDIO-04B`).
+            - ReplayGain, crossfade y reproducción sin cortes.
+            - `AUDIO-13`: backend reducido de Windows **experimental**, solo como workflow manual, scripts y reporte; no integrado ni validado en producción.
+
+            ### Biblioteca, listas y reproducción
+            - Biblioteca, escaneo/indexado, playlists y M3U.
+            - Now Playing y Polaris Studio: personalización de apariencia y distribución del reproductor.
+
+            ### Plataformas y actualizaciones
+            - Android: APK firmado de release, etiqueta diferenciada para debug.
+            - Windows: build portable ZIP e instalador Inno Setup.
+            - Actualización in-app con selección de asset por plataforma, verificación de tamaño y SHA-256.
+
+            ### Correcciones
+            - Codificación UTF-8 de `update_service.dart` y textos de Now Playing.
+            - Reactividad de personalización Studio sin reconstrucciones por ajustes ajenos.
+            - Correcciones de pruebas y analyzer.
+
+            ### Verificación y limitaciones
+            - `flutter analyze --no-fatal-infos` y `flutter test` en verde antes del tag.
+            - Compilado en CI; pruebas automatizadas ejecutadas; validación en dispositivo Android y equipo Windows real pendiente de prueba manual.
+            - Los hashes SHA-256 de los artefactos están en `SHA256SUMS.txt`.

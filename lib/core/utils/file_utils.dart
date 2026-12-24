@@ -4,6 +4,16 @@ import 'package:path/path.dart' as p;
 
 import '../constants/app_constants.dart';
 
+/// Resultado de listar archivos de audio en una ubicación.
+class AudioListResult {
+  const AudioListResult({required this.files, required this.complete});
+
+  final List<String> files;
+
+  /// `true` solo cuando la ubicación pudo verificarse por completo.
+  final bool complete;
+}
+
 /// Utilidades de archivo sin dependencias de Flutter.
 class FileUtils {
   FileUtils._();
@@ -48,29 +58,49 @@ class FileUtils {
 
   /// Recorre una carpeta devolviendo solo archivos de audio.
   ///
-  /// Tolera carpetas sin permisos: un error en una subcarpeta no aborta todo
-  /// el escaneo (importante en Android).
-  static Future<List<String>> listAudioFiles(
+  /// [complete] es `true` solo si la ubicación existió y pudo leerse entera.
+  /// Un error de lectura/permisos o una carpeta inexistente marca el resultado
+  /// como incompleto para evitar limpiezas destructivas con datos parciales.
+  static Future<AudioListResult> listAudioFiles(
     String root, {
     bool recursive = true,
   }) async {
     final List<String> found = <String>[];
-    final Directory dir = Directory(root);
-    if (!await dir.exists()) return found;
+    bool complete = true;
 
-    try {
-      await for (final FileSystemEntity entity in dir.list(
-        recursive: recursive,
-        followLinks: false,
-      )) {
-        if (entity is File && isAudioFile(entity.path)) {
+    // Se recorre carpeta a carpeta para que una subcarpeta ilegible no aborte
+    // la lectura del resto (habitual en Android) pero sí marque el resultado
+    // como incompleto. Interpretar ese fallo como una carpeta vacía borraría
+    // pistas válidas de la biblioteca.
+    Future<void> walk(Directory dir) async {
+      final List<FileSystemEntity> entries;
+      try {
+        entries = await dir.list(followLinks: false).toList();
+      } on FileSystemException {
+        complete = false;
+        return;
+      }
+      for (final FileSystemEntity entity in entries) {
+        if (entity is Directory) {
+          if (recursive) await walk(entity);
+        } else if (entity is File && isAudioFile(entity.path)) {
           found.add(entity.path);
         }
       }
-    } on FileSystemException {
-      // Permiso denegado en una rama: seguimos con lo que ya se encontró.
     }
-    return found;
+
+    try {
+      final Directory dir = Directory(root);
+      if (!await dir.exists()) {
+        return AudioListResult(files: found, complete: false);
+      }
+      await walk(dir);
+      return AudioListResult(files: found, complete: complete);
+    } on FileSystemException {
+      // Permiso denegado, ruta ausente o error de lectura: resultado
+      // incompleto. Nunca se debe interpretar como una carpeta vacía.
+      return AudioListResult(files: found, complete: false);
+    }
   }
 
   static Future<int> fileSize(String path) async {

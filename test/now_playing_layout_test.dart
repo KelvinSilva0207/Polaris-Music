@@ -160,7 +160,9 @@ final Track _track = Track(
 Future<void> _pumpPlayer(
   WidgetTester tester, {
   PlaybackSnapshot? snapshot,
+  AppThemeConfig? config,
 }) async {
+  final AppThemeConfig theme = config ?? AppThemeConfig.defaults;
   final FakeSettingsService settings = FakeSettingsService();
   final _SnapshotEngine engine = _SnapshotEngine(
     snapshot ??
@@ -190,7 +192,7 @@ Future<void> _pumpPlayer(
         playerControllerProvider.overrideWith((Ref ref) => player),
         audioEngineProvider.overrideWithValue(engine),
         settingsServiceProvider.overrideWithValue(settings),
-        themeConfigProvider.overrideWithValue(AppThemeConfig.defaults),
+        themeConfigProvider.overrideWithValue(theme),
         compactStyleProvider(CompactSurface.player)
             .overrideWithValue(CompactStyleConfig.player),
         windowStateProvider.overrideWithValue(
@@ -208,18 +210,20 @@ Future<void> _pumpPlayer(
         ),
       ],
       child: MaterialApp(
-        theme: AppTheme.fromConfig(AppThemeConfig.defaults),
-        home: Column(
-          children: <Widget>[
-            const _SectionProbe(),
-            Expanded(
-              child: SizedBox(
-                width: 420,
-                height: 520,
-                child: NowPlayingScreen(),
+        theme: AppTheme.fromConfig(theme),
+        home: Scaffold(
+          body: Column(
+            children: <Widget>[
+              const _SectionProbe(),
+              Expanded(
+                child: SizedBox(
+                  width: 420,
+                  height: 520,
+                  child: NowPlayingScreen(),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     ),
@@ -256,7 +260,7 @@ void main() {
       expect(find.text('—'), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('player')), findsOneWidget);
       expect(
-        find.byKey(const ValueKey<String>('player-controls-surface')),
+        find.byKey(const ValueKey<String>('player-controls')),
         findsOneWidget,
       );
       expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
@@ -267,40 +271,132 @@ void main() {
     },
   );
 
-  testWidgets('⋮ queda bajo el corazón y la cola dentro del panel', (
+  testWidgets('⋮ queda arriba y cola/corazón comparten la fila inferior', (
     WidgetTester tester,
   ) async {
     await _pumpPlayer(tester);
 
     final Finder player = find.byKey(const ValueKey<String>('player'));
+    final Finder bottomRow = find.byKey(
+      const ValueKey<String>('player-bottom-row'),
+    );
     final Finder heart = find.byTooltip('Quitar de favoritos');
     final Finder more = find.byTooltip('Más controles del reproductor');
+    final Finder queue = find.byTooltip('Cola (1)');
+    final Finder transport = find.byKey(
+      const ValueKey<String>('player-transport'),
+    );
+    final Finder close = find.byKey(
+      const ValueKey<String>('player-more-from-artist'),
+    );
 
     expect(player, findsOneWidget);
+    expect(bottomRow, findsOneWidget);
     expect(heart, findsOneWidget);
     expect(more, findsOneWidget);
+    expect(queue, findsOneWidget);
+    expect(close, findsOneWidget);
     expect(
       find.descendant(of: player, matching: more),
       findsOneWidget,
       reason: 'el ⋮ debe vivir dentro del reproductor',
     );
-    expect(tester.getCenter(more).dy, greaterThan(tester.getCenter(heart).dy));
+    expect(
+      find.descendant(of: bottomRow, matching: queue),
+      findsOneWidget,
+      reason: 'la cola va a la izquierda de la fila baja',
+    );
+    expect(
+      find.descendant(of: bottomRow, matching: heart),
+      findsOneWidget,
+      reason: 'el favorito va a la derecha de la fila baja',
+    );
+    expect(tester.getCenter(queue).dx, lessThan(tester.getCenter(heart).dx));
+    expect(
+      tester.getCenter(queue).dy,
+      closeTo(tester.getCenter(heart).dy, 2),
+      reason: 'cola y favorito no forman franjas separadas',
+    );
+    expect(
+      tester.getCenter(queue).dy,
+      greaterThan(tester.getCenter(transport).dy),
+      reason: 'la fila baja queda debajo de los cinco controles',
+    );
+    expect(
+      tester.getCenter(close).dy,
+      greaterThan(tester.getCenter(heart).dy),
+      reason: 'el cierre centrado va debajo de la fila baja',
+    );
+    expect(tester.getCenter(close).dx, closeTo(tester.getCenter(player).dx, 2));
+    expect(
+      tester.getCenter(more).dy,
+      lessThan(tester.getCenter(heart).dy),
+      reason: 'el corazón ya no compite con el ⋮ en la cabecera',
+    );
 
-    final Finder queue = find.byTooltip('Cola (1)');
-    expect(queue, findsOneWidget);
     expect(
       find.ancestor(
         of: queue,
-        matching: find.byKey(const ValueKey<String>('player-controls-surface')),
+        matching: find.byKey(const ValueKey<String>('player-controls')),
       ),
       findsOneWidget,
-      reason: 'la cola no debe quedar como botón suelto',
+      reason: 'la cola sigue dentro del cuerpo del reproductor',
+    );
+    expect(
+      find.ancestor(of: queue, matching: find.byType(PolarisSurface)),
+      findsNothing,
+      reason: 'los controles ya no llevan superficie ni recuadro',
     );
     expect(find.textContaining('Cola / Lista de reproducción'), findsNothing);
+    expect(find.byIcon(Icons.graphic_eq_rounded), findsNothing);
+    expect(find.byIcon(Icons.speaker_outlined), findsNothing);
+    expect(find.byIcon(Icons.filter_alt_outlined), findsNothing);
+
+    await tester.ensureVisible(close);
+    await tester.pump();
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    final Finder sheet = find.byKey(
+      const ValueKey<String>('player-more-sheet'),
+    );
+    expect(sheet, findsOneWidget);
+    expect(
+      find.descendant(of: sheet, matching: find.text('Más del artista')),
+      findsOneWidget,
+    );
     expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
     expect(find.byIcon(Icons.speaker_outlined), findsOneWidget);
     expect(find.byIcon(Icons.filter_alt_outlined), findsOneWidget);
 
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('la vista es una sola columna centrada, sin caja de controles', (
+    WidgetTester tester,
+  ) async {
+    await _pumpPlayer(tester);
+
+    final Finder player = find.byKey(const ValueKey<String>('player'));
+    final Finder title = find.text('Canción de prueba');
+    expect(title, findsOneWidget);
+    expect(
+      tester.getCenter(title).dx,
+      closeTo(tester.getCenter(player).dx, 2),
+      reason: 'título y artista van centrados bajo la carátula',
+    );
+    expect(
+      find.descendant(of: player, matching: find.byType(PolarisSurface)),
+      findsNothing,
+      reason: 'no queda franja lateral ni superficie flotante',
+    );
+    final Finder album = find.text('Álbum');
+    expect(album, findsOneWidget);
+    expect(
+      tester.getCenter(album).dx,
+      closeTo(tester.getCenter(player).dx, 2),
+      reason: 'el álbum va centrado en la cabecera superior',
+    );
+    expect(find.text('Letras'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -345,6 +441,89 @@ void main() {
       reason: 'el preview y el aura al arrastrar siguen activos',
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('barra y cinco controles conservan su sitio en todos los temas', (
+    WidgetTester tester,
+  ) async {
+    Future<Map<String, Offset>> positionsFor(AppThemeConfig config) async {
+      await _pumpPlayer(tester, config: config);
+      final Map<String, Offset> positions = <String, Offset>{
+        'actual': tester.getCenter(find.text('00:12')),
+        'total': tester.getCenter(find.text('01:00')),
+        'aleatorio': tester.getCenter(find.byTooltip('Aleatorio')),
+        'anterior': tester.getCenter(find.byTooltip('Anterior')),
+        'play': tester.getCenter(find.byIcon(Icons.play_arrow_rounded)),
+        'siguiente': tester.getCenter(find.byTooltip('Siguiente')),
+        'repetir': tester.getCenter(find.byTooltip('Repetir: desactivado')),
+        'cola': tester.getCenter(find.byTooltip('Cola (1)')),
+        'corazon': tester.getCenter(find.byTooltip('Quitar de favoritos')),
+        'cierre': tester.getCenter(
+          find.byKey(const ValueKey<String>('player-more-from-artist')),
+        ),
+      };
+      expect(
+        positions['actual']!.dx,
+        lessThan(positions['total']!.dx),
+        reason: 'tiempo actual a la izquierda, duración a la derecha',
+      );
+      final Finder transport = find.byKey(
+        const ValueKey<String>('player-transport'),
+      );
+      expect(transport, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: find.byTooltip('Aleatorio'),
+          matching: find.byType(Wrap),
+        ),
+        findsNothing,
+        reason: 'los cinco controles comparten una sola fila fija',
+      );
+      expect(tester.takeException(), isNull);
+      // Cada configuración usa su propio ProviderScope: desmontarlo evita
+      // dejar timers del controlador pendientes al final del test.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      return positions;
+    }
+
+    final Map<String, Offset> base = await positionsFor(
+      AppThemeConfig.defaults,
+    );
+    expect(base['cola']!.dx, lessThan(base['corazon']!.dx));
+    expect(
+      base['cola']!.dy,
+      closeTo(base['corazon']!.dy, 2),
+      reason: 'fila inferior alineada',
+    );
+    expect(
+      base['cierre']!.dy,
+      greaterThan(base['corazon']!.dy),
+      reason: 'cierre debajo de la fila inferior',
+    );
+    expect(
+      base['cierre']!.dx,
+      closeTo(base['play']!.dx, 2),
+      reason: 'cierre centrado',
+    );
+
+    for (final ProgressBarType type in ProgressBarType.values) {
+      final Map<String, Offset> positions = await positionsFor(
+        AppThemeConfig.defaults.copyWith(progressBarType: type),
+      );
+      for (final String key in base.keys) {
+        expect(
+          positions[key]!.dx,
+          closeTo(base[key]!.dx, 0.5),
+          reason: '$key se mueve en horizontal con $type',
+        );
+        expect(
+          positions[key]!.dy,
+          closeTo(base[key]!.dy, 0.5),
+          reason: '$key se mueve en vertical con $type',
+        );
+      }
+    }
   });
 
   testWidgets('las letras se muestran dentro del reproductor sin recuadro', (

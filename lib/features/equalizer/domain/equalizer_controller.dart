@@ -14,6 +14,23 @@ import '../../../core/services/settings_service.dart';
 import '../../../core/services/system_audio_service.dart';
 import '../../../core/utils/equalizer_dsp.dart';
 
+/// Nombre reservado que indica que la curva actual no coincide con ningún
+/// preset guardado (porque el usuario la editó).
+const String kEqualizerCustomPreset = 'Personalizado';
+
+/// Resultado de guardar un perfil personalizado.
+enum PresetSaveResult { saved, overwritten, conflict, reservedName, emptyName }
+
+/// Resultado de renombrar o eliminar un perfil.
+enum PresetActionResult {
+  ok,
+  emptyName,
+  reservedName,
+  duplicateName,
+  builtIn,
+  notFound,
+}
+
 /// Estado del ecualizador: configuración DSP + perfiles guardados.
 @immutable
 class EqualizerState {
@@ -147,9 +164,14 @@ class EqualizerController extends StateNotifier<EqualizerState> {
     final String rawConfig = _settings.stringOr(AppConstants.keyEqConfig, '');
 
     EqualizerConfig config;
+    String selectedName = presetName;
     if (rawConfig.isNotEmpty) {
       config = EqualizerConfig.deserialize(rawConfig);
-    } else if (presetName == 'Personalizado') {
+      final EqualizerPreset? match = _presetByName(presets, presetName);
+      if (match == null || !_sameConfig(match.config, config)) {
+        selectedName = kEqualizerCustomPreset;
+      }
+    } else if (presetName == kEqualizerCustomPreset) {
       config = EqualizerConfig.fromLegacy(
         gains: _parseBands(
           _settings.stringOr(AppConstants.keyEqCustomBands, ''),
@@ -162,6 +184,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
         orElse: () => presets.isEmpty ? EqualizerPreset.flat() : presets.first,
       );
       config = selected.config;
+      selectedName = selected.name;
     }
 
     _globalConfig = config;
@@ -170,7 +193,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
       pure: _settings.pureAudio,
       config: config,
       presets: presets,
-      selectedPreset: presetName,
+      selectedPreset: selectedName,
       loaded: true,
       perDeviceProfiles: _profiles?.enabled ?? false,
       dspDegraded: _engine.audioFilterDegraded.value,
@@ -198,7 +221,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
         config: profile,
         activeDeviceName: _profiles.currentDevice?.name,
         usingDeviceProfile: true,
-        selectedPreset: 'Personalizado',
+        selectedPreset: kEqualizerCustomPreset,
       );
     } else {
       state = state.copyWith(
@@ -246,6 +269,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
   }
 
   Future<void> setEnabled(bool value) async {
+    if (state.enabled == value) return;
     await _flushPendingDsp();
     state = state.copyWith(enabled: value);
     await _settings.setBool(AppConstants.keyEqEnabled, value, notify: false);
@@ -269,6 +293,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
   Future<void> togglePure() => setPure(!state.pure);
 
   Future<void> setMode(EqMode mode) async {
+    if (state.config.mode == mode) return;
     await _update(state.config.copyWith(mode: mode));
   }
 
@@ -276,6 +301,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
   Future<void> setBandLayout(String layoutId) async {
     final List<double>? frequencies = AppConstants.eqBandLayouts[layoutId];
     if (frequencies == null) return;
+    if (state.config.layoutId == layoutId) return;
     await _update(
       state.config.copyWith(
         frequencies: frequencies,
@@ -325,32 +351,53 @@ class EqualizerController extends StateNotifier<EqualizerState> {
 
   Future<void> setBand(int index, double gainDb) async {
     if (index < 0 || index >= state.config.bands.length) return;
+    final double clamped = gainDb.isFinite
+        ? gainDb
+              .clamp(AppConstants.eqMinGain, AppConstants.eqMaxGain)
+              .toDouble()
+        : state.config.bands[index];
+    if ((state.config.bands[index] - clamped).abs() < 1e-9) return;
     final List<double> bands = List<double>.of(state.config.bands);
-    bands[index] = gainDb.clamp(AppConstants.eqMinGain, AppConstants.eqMaxGain);
+    bands[index] = clamped;
     await _update(state.config.copyWith(bands: bands), immediate: false);
   }
 
   Future<void> setPreamp(double db) async {
-    await _update(
-      state.config.copyWith(
-        preampDb: db.clamp(AppConstants.eqMinGain, AppConstants.eqMaxGain),
-      ),
-      immediate: false,
-    );
+    final double clamped = db.isFinite
+        ? db.clamp(AppConstants.eqMinGain, AppConstants.eqMaxGain).toDouble()
+        : state.config.preampDb;
+    if ((state.config.preampDb - clamped).abs() < 1e-9) return;
+    await _update(state.config.copyWith(preampDb: clamped), immediate: false);
   }
 
   Future<void> setParametricFilter(int index, ParametricFilter filter) async {
     if (index < 0 || index >= state.config.filters.length) return;
     final ParametricFilter current = state.config.filters[index];
+    final ParametricFilter safe = filter.copyWith(
+      frequencyHz: filter.frequencyHz.isFinite
+          ? filter.frequencyHz
+                .clamp(AppConstants.eqMinFrequency, AppConstants.eqMaxFrequency)
+                .toDouble()
+          : current.frequencyHz,
+      gainDb: filter.gainDb.isFinite
+          ? filter.gainDb
+                .clamp(AppConstants.eqMinGain, AppConstants.eqMaxGain)
+                .toDouble()
+          : current.gainDb,
+      q: filter.q.isFinite
+          ? filter.q.clamp(AppConstants.eqMinQ, AppConstants.eqMaxQ).toDouble()
+          : current.q,
+    );
+    if (_sameFilter(current, safe)) return;
     // Interruptor y tipo son decisiones discretas: deben oírse al instante.
     // Frecuencia, ganancia y Q siguen el debounce del arrastre.
     final bool discrete =
-        filter.enabled != current.enabled || filter.type != current.type;
+        safe.enabled != current.enabled || safe.type != current.type;
     if (discrete) await _flushPendingDsp();
     final List<ParametricFilter> filters = List<ParametricFilter>.of(
       state.config.filters,
     );
-    filters[index] = filter;
+    filters[index] = safe;
     await _update(state.config.copyWith(filters: filters), immediate: discrete);
   }
 
@@ -378,47 +425,149 @@ class EqualizerController extends StateNotifier<EqualizerState> {
   }
 
   Future<void> setSub({bool? enabled, double? mix, double? crossoverHz}) async {
-    final bool discrete =
-        enabled != null && enabled != state.config.sub.enabled;
+    final SubHarmonicSettings current = state.config.sub;
+    final SubHarmonicSettings next = current.copyWith(
+      enabled: enabled,
+      mix: mix == null || !mix.isFinite
+          ? current.mix
+          : mix
+                .clamp(AppConstants.subMinMix, AppConstants.subMaxMix)
+                .toDouble(),
+      crossoverHz: crossoverHz == null || !crossoverHz.isFinite
+          ? current.crossoverHz
+          : crossoverHz
+                .clamp(
+                  AppConstants.subMinCrossover,
+                  AppConstants.subMaxCrossover,
+                )
+                .toDouble(),
+    );
+    if (_sameSub(current, next)) return;
+    final bool discrete = next.enabled != current.enabled;
     // La UI envía los tres valores en cada evento: sin esta comparación,
     // encender el sub-armónico también esperaría al debounce del deslizador.
     if (discrete) await _flushPendingDsp();
     await _update(
-      state.config.copyWith(
-        sub: state.config.sub.copyWith(
-          enabled: enabled,
-          mix: mix,
-          crossoverHz: crossoverHz,
-        ),
-      ),
+      state.config.copyWith(sub: next),
       immediate: discrete || (mix == null && crossoverHz == null),
     );
   }
 
+  /// Aplica un preset guardado sin modificar el original. Cualquier ajuste
+  /// posterior pasa a [kEqualizerCustomPreset] y deja el preset intacto.
   Future<void> applyPreset(String name) async {
-    EqualizerPreset? preset;
-    for (final EqualizerPreset candidate in state.presets) {
-      if (candidate.name == name) {
-        preset = candidate;
-        break;
-      }
-    }
+    final EqualizerPreset? preset = _presetByName(state.presets, name);
     if (preset == null) return;
+    final bool sameConfig = _sameConfig(state.config, preset.config);
+    if (sameConfig && state.selectedPreset == preset.name) return;
+    _cancelPendingDsp();
     state = state.copyWith(config: preset.config, selectedPreset: preset.name);
     await _persistConfig();
-    await _applyDsp();
+    if (!sameConfig) await _applyDsp();
   }
 
-  Future<void> saveAs(String name) async {
+  /// Guarda la curva actual como perfil personalizado.
+  ///
+  /// - Un nombre de fábrica o reservado ([kEqualizerCustomPreset]) se rechaza.
+  /// - Si ya existe un perfil propio con ese nombre y [overwrite] es `false`,
+  ///   devuelve [PresetSaveResult.conflict] para que la UI confirme.
+  /// - Al terminar, el perfil guardado queda seleccionado y persistido; un
+  ///   reinicio restaura la misma curva y el mismo nombre.
+  Future<PresetSaveResult> saveAs(String name, {bool overwrite = false}) async {
     final String cleaned = name.trim();
-    if (cleaned.isEmpty) return;
+    if (cleaned.isEmpty) return PresetSaveResult.emptyName;
+    final String lower = cleaned.toLowerCase();
+    if (lower == kEqualizerCustomPreset.toLowerCase()) {
+      return PresetSaveResult.reservedName;
+    }
+    final EqualizerPreset? existing = _presetByName(
+      state.presets,
+      cleaned,
+      caseInsensitive: true,
+    );
+    if (existing != null && existing.isBuiltIn) {
+      return PresetSaveResult.reservedName;
+    }
+    if (existing != null && !overwrite) return PresetSaveResult.conflict;
+
+    _cancelPendingDsp();
+    // Al sobrescribir se conserva el nombre existente (y su createdAt).
+    final String targetName = existing?.name ?? cleaned;
     await _dao.save(
-      name: cleaned,
+      name: targetName,
       bands: state.config.bands,
       preampDb: state.config.preampDb,
       configJson: state.config.serialize(),
     );
-    await _refreshPresets(selected: cleaned);
+    state = state.copyWith(selectedPreset: targetName);
+    await _refreshPresets(selected: targetName);
+    await _persistConfig(preset: targetName);
+    return existing == null
+        ? PresetSaveResult.saved
+        : PresetSaveResult.overwritten;
+  }
+
+  /// Renombra un perfil propio; los de fábrica no se pueden renombrar.
+  Future<PresetActionResult> renamePreset(
+    EqualizerPreset preset,
+    String newName,
+  ) async {
+    final int? id = preset.id;
+    if (id == null || preset.isBuiltIn) return PresetActionResult.builtIn;
+    final String cleaned = newName.trim();
+    if (cleaned.isEmpty) return PresetActionResult.emptyName;
+    final String lower = cleaned.toLowerCase();
+    if (lower == kEqualizerCustomPreset.toLowerCase()) {
+      return PresetActionResult.reservedName;
+    }
+    for (final EqualizerPreset candidate in state.presets) {
+      if (candidate.id == id) continue;
+      if (candidate.name.toLowerCase() != lower) continue;
+      return candidate.isBuiltIn
+          ? PresetActionResult.reservedName
+          : PresetActionResult.duplicateName;
+    }
+    if (cleaned == preset.name) return PresetActionResult.ok;
+    final bool renamed = await _dao.renamePreset(id, cleaned);
+    if (!renamed) return PresetActionResult.notFound;
+    final bool wasSelected = state.selectedPreset == preset.name;
+    await _refreshPresets(
+      selected: wasSelected ? cleaned : state.selectedPreset,
+    );
+    if (wasSelected) await _persistConfig(preset: cleaned);
+    return PresetActionResult.ok;
+  }
+
+  /// Duplica cualquier perfil (incluidos los de fábrica) como perfil propio.
+  ///
+  /// La copia se selecciona para poder editarla sin alterar el original. Si el
+  /// nombre base ya existe, se añade un número hasta encontrar uno libre.
+  Future<String?> duplicatePreset(EqualizerPreset preset) async {
+    _cancelPendingDsp();
+    final Set<String> used = <String>{
+      kEqualizerCustomPreset.toLowerCase(),
+      for (final EqualizerPreset p in state.presets) p.name.toLowerCase(),
+    };
+    final String base = '${preset.name} (copia)';
+    String candidate = base;
+    int suffix = 2;
+    while (used.contains(candidate.toLowerCase())) {
+      candidate = '$base $suffix';
+      suffix += 1;
+    }
+    final EqualizerConfig config = preset.config;
+    await _dao.save(
+      name: candidate,
+      bands: config.bands,
+      preampDb: config.preampDb,
+      configJson: config.serialize(),
+    );
+    final bool sameConfig = _sameConfig(state.config, config);
+    state = state.copyWith(config: config, selectedPreset: candidate);
+    await _refreshPresets(selected: candidate);
+    await _persistConfig(preset: candidate);
+    if (!sameConfig) await _applyDsp();
+    return candidate;
   }
 
   Future<void> deletePreset(EqualizerPreset preset) async {
@@ -427,6 +576,7 @@ class EqualizerController extends StateNotifier<EqualizerState> {
     await _dao.deletePreset(id);
     final bool wasSelected = state.selectedPreset == preset.name;
     if (wasSelected) {
+      _cancelPendingDsp();
       state = state.copyWith(
         config: const EqualizerConfig(),
         selectedPreset: 'Flat',
@@ -439,7 +589,28 @@ class EqualizerController extends StateNotifier<EqualizerState> {
     );
   }
 
+  /// Restablece solo las ganancias de las bandas (y de los filtros
+  /// paramétricos) a 0 dB. Conserva preamp, sub-armónico, diseño de bandas,
+  /// tipos de filtro y modo activo.
+  Future<void> resetBands() async {
+    final EqualizerConfig current = state.config;
+    final EqualizerConfig next = current.copyWith(
+      bands: List<double>.filled(current.bands.length, 0),
+      filters: current.filters
+          .map(
+            (ParametricFilter f) =>
+                f.gainDb.abs() < 0.001 ? f : f.copyWith(gainDb: 0),
+          )
+          .toList(growable: false),
+    );
+    if (_sameConfig(current, next)) return;
+    _cancelPendingDsp();
+    await _update(next);
+  }
+
+  /// Restablece toda la configuración a plana y selecciona `Flat`.
   Future<void> reset() async {
+    _cancelPendingDsp();
     state = state.copyWith(
       config: const EqualizerConfig(),
       selectedPreset: 'Flat',
@@ -450,13 +621,24 @@ class EqualizerController extends StateNotifier<EqualizerState> {
 
   /// Actualiza la configuración y decide si se aplica ya o con debounce.
   Future<void> _update(EqualizerConfig config, {bool immediate = true}) async {
-    state = state.copyWith(config: config, selectedPreset: 'Personalizado');
+    state = state.copyWith(
+      config: config,
+      selectedPreset: kEqualizerCustomPreset,
+    );
     if (immediate) {
       await _applyDsp();
       await _persistConfig();
     } else {
       _scheduleDsp();
     }
+  }
+
+  /// Cancela un arrastre pendiente cuando la configuración va a sustituirse
+  /// por otra (aplicar preset, restablecer): el temporizador no debe guardar
+  /// ni aplicar el estado anterior más tarde.
+  void _cancelPendingDsp() {
+    _dspDebounce?.cancel();
+    _dspDebounce = null;
   }
 
   Future<void> _applyDsp() {
@@ -533,7 +715,9 @@ class EqualizerController extends StateNotifier<EqualizerState> {
     final bool targetUsingDevice =
         usingDeviceProfile ?? state.usingDeviceProfile;
     if (targetUsingDevice && _profiles != null) {
-      await _profiles.saveCurrent(target);
+      // `notify: false`: el controlador ya aplicó el DSP con este mismo estado;
+      // reemitir el perfil activo reconstruiría la cadena una segunda vez.
+      await _profiles.saveCurrent(target, notify: false);
       return;
     }
     _globalConfig = target;
@@ -632,4 +816,34 @@ class EqualizerController extends StateNotifier<EqualizerState> {
       selectedPreset: selected,
     );
   }
+
+  static EqualizerPreset? _presetByName(
+    List<EqualizerPreset> presets,
+    String name, {
+    bool caseInsensitive = false,
+  }) {
+    final String target = caseInsensitive ? name.toLowerCase() : name;
+    for (final EqualizerPreset preset in presets) {
+      final String candidate = caseInsensitive
+          ? preset.name.toLowerCase()
+          : preset.name;
+      if (candidate == target) return preset;
+    }
+    return null;
+  }
+
+  static bool _sameConfig(EqualizerConfig a, EqualizerConfig b) =>
+      a.serialize() == b.serialize();
+
+  static bool _sameFilter(ParametricFilter a, ParametricFilter b) =>
+      a.enabled == b.enabled &&
+      a.type == b.type &&
+      (a.frequencyHz - b.frequencyHz).abs() < 1e-9 &&
+      (a.gainDb - b.gainDb).abs() < 1e-9 &&
+      (a.q - b.q).abs() < 1e-9;
+
+  static bool _sameSub(SubHarmonicSettings a, SubHarmonicSettings b) =>
+      a.enabled == b.enabled &&
+      (a.mix - b.mix).abs() < 1e-9 &&
+      (a.crossoverHz - b.crossoverHz).abs() < 1e-9;
 }

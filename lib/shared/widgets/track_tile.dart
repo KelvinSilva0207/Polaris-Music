@@ -12,6 +12,7 @@ import '../../core/utils/file_utils.dart';
 import '../../core/utils/formatters.dart';
 import '../../features/library/data/metadata_editor_service.dart';
 import '../../features/library/presentation/library_providers.dart';
+import '../../features/library/presentation/playlists_dialog.dart';
 import '../../features/player/domain/player_controller.dart';
 import '../../features/player/presentation/player_providers.dart';
 import 'playing_indicator.dart';
@@ -27,6 +28,7 @@ const List<PopupMenuEntry<String>> _trackMenuItems = <PopupMenuEntry<String>>[
     value: 'play-next',
     child: Text('Reproducir a continuación'),
   ),
+  PopupMenuItem<String>(value: 'playlist', child: Text('Añadir a lista…')),
   PopupMenuItem<String>(value: 'properties', child: Text('Propiedades')),
   PopupMenuItem<String>(value: 'edit', child: Text('Editar metadatos')),
   PopupMenuDivider(),
@@ -273,6 +275,20 @@ class TrackTile extends ConsumerWidget {
             ),
           );
         }
+      case 'playlist':
+        if (!track.isPersisted) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Solo las canciones de la biblioteca se pueden añadir a listas',
+                ),
+              ),
+            );
+          }
+          return;
+        }
+        await showAddToPlaylistDialog(context, track);
       case 'properties':
         await TrackPropertiesModal.show(
           context: context,
