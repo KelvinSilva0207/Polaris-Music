@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -361,10 +362,17 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     final List<DropdownMenuItem<String>> items = <DropdownMenuItem<String>>[
       DropdownMenuItem<String>(
         value: StudioNamedProfile.defaultId,
-        child: Text(profile.defaultProfileName),
+        child: Text(
+          profile.defaultProfileName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
       for (final StudioNamedProfile named in profile.namedProfiles)
-        DropdownMenuItem<String>(value: named.id, child: Text(named.name)),
+        DropdownMenuItem<String>(
+          value: named.id,
+          child: Text(named.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
     ];
     return PolarisSurface(
       padding: const EdgeInsets.all(18),
@@ -390,21 +398,29 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     ? 'Windows'
                     : 'Android',
               ),
-              SizedBox(
-                width: 260,
-                child: DropdownButtonFormField<String>(
-                  key: const ValueKey<String>('studio-profile-select'),
-                  initialValue: activeId,
-                  decoration: const InputDecoration(
-                    labelText: 'Perfil',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: items,
-                  onChanged: (String? value) {
-                    if (value != null) unawaited(_selectProfile(value));
-                  },
-                ),
+              LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  final double available = constraints.maxWidth;
+                  return SizedBox(
+                    width: available.isFinite
+                        ? math.min<double>(260, available)
+                        : 260,
+                    child: DropdownButtonFormField<String>(
+                      key: const ValueKey<String>('studio-profile-select'),
+                      initialValue: activeId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Perfil',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: items,
+                      onChanged: (String? value) {
+                        if (value != null) unawaited(_selectProfile(value));
+                      },
+                    ),
+                  );
+                },
               ),
               OutlinedButton.icon(
                 key: const ValueKey<String>('studio-profile-create'),

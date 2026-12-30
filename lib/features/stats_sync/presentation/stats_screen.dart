@@ -149,11 +149,13 @@ class _WrappedCard extends StatelessWidget {
             children: <Widget>[
               const Icon(Icons.auto_awesome_rounded, size: 20),
               const SizedBox(width: 8),
-              Text(
-                'Polaris Wrapped ${value?.year ?? DateTime.now().year}',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.2,
+              Expanded(
+                child: Text(
+                  'Polaris Wrapped ${value?.year ?? DateTime.now().year}',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.2,
+                  ),
                 ),
               ),
             ],

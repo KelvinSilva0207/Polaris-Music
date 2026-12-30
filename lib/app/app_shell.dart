@@ -34,10 +34,14 @@ import 'app_navigation.dart';
 
 /// Hueco inferior reservado por el shell.
 ///
-/// En el reproductor no hay mini barra ni botón flotante: solo se conserva el
-/// inset del sistema para que la pantalla use todo el espacio visible.
-double navClearanceFor(AppSection section, double bottomInset) =>
-    section == AppSection.player ? bottomInset : bottomInset + 84;
+/// Se conserva únicamente el inset del sistema (barra de navegación de
+/// Android) para que el contenido use todo el espacio visible. El mini
+/// reproductor vive dentro del flujo normal de la columna, no como overlay,
+/// por lo que no necesita una reserva adicional.
+double navClearanceFor(AppSection section, double bottomInset) => bottomInset;
+
+/// El mini reproductor se muestra en todas las secciones menos en el reproductor.
+bool showsMiniPlayerFor(AppSection section) => section != AppSection.player;
 
 /// Estructura principal: barra flotante de cuatro secciones, mini reproductor
 /// persistente y adaptación a los modos de ventana de escritorio.
@@ -373,7 +377,7 @@ class _AppShellState extends ConsumerState<AppShell>
                                         ),
                                       );
                                     },
-                                child: section != AppSection.player
+                                child: showsMiniPlayerFor(section)
                                     ? SizedBox(
                                         key: const ValueKey<String>('mini'),
                                         child: CompactThemeScope(

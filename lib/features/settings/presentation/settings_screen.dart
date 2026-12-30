@@ -461,8 +461,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               OutlinedButton.icon(
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (BuildContext context) =>
-                        const Scaffold(body: StatsScreen()),
+                    builder: (BuildContext context) => Scaffold(
+                      appBar: AppBar(title: Text('Estadísticas')),
+                      body: const StatsScreen(),
+                    ),
                   ),
                 ),
                 icon: Icon(Icons.insights_rounded, size: 18),
@@ -791,7 +793,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               onEqualizer: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (BuildContext context) => const EqualizerScreen(),
+                  builder: (BuildContext context) => Scaffold(
+                    appBar: AppBar(title: const Text('Ecualizador')),
+                    body: const EqualizerScreen(),
+                  ),
                 ),
               ),
               onLibrary: () => widget.onNavigate(AppSection.library),
@@ -1418,10 +1423,12 @@ class _Section extends StatelessWidget {
             children: <Widget>[
               Icon(icon, size: 20, color: tokens.accent),
               const SizedBox(width: 8),
-              Text(
-                title,
-                style: Theme.of(context).textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700),
+              Expanded(
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
               ),
             ],
           ),

@@ -63,6 +63,10 @@ class StudioComponentEditorService {
   }
 
   /// Updates a component inside a scope config, creating defaults when missing.
+  ///
+  /// Edited property keys are tracked in the existing `extra` map so the UI can
+  /// distinguish an explicit user choice from an untouched catalog default
+  /// (normalizedScope persists defaults for every property).
   StudioComponentScopeConfig updateScopeProperty({
     required StudioComponentScopeConfig scope,
     required String componentId,
@@ -75,7 +79,56 @@ class StudioComponentEditorService {
       propertyKey,
       value,
     );
-    return scope.withComponentConfig(updated);
+    return _withExplicit(scope, updated, propertyKey, markExplicit: true);
+  }
+
+  /// Restores one property to its catalog default and clears its explicit mark.
+  StudioComponentScopeConfig restoreScopeProperty({
+    required StudioComponentScopeConfig scope,
+    required String componentId,
+    required String propertyKey,
+  }) {
+    final StudioPropertyDefinition<Object?>? prop = getComponent(componentId)
+        ?.property(propertyKey);
+    if (prop == null) return scope;
+    final StudioComponentConfig current = scope.configFor(componentId);
+    final StudioComponentConfig updated = applyProperty(
+      current,
+      propertyKey,
+      prop.defaultValue,
+    );
+    return _withExplicit(scope, updated, propertyKey, markExplicit: false);
+  }
+
+  StudioComponentScopeConfig _withExplicit(
+    StudioComponentScopeConfig scope,
+    StudioComponentConfig config,
+    String propertyKey, {
+    required bool markExplicit,
+  }) {
+    final Set<String> explicit = explicitProperties(config);
+    if (markExplicit) {
+      explicit.add(propertyKey);
+    } else {
+      explicit.remove(propertyKey);
+    }
+    final Map<String, Object?> extra = <String, Object?>{...config.extra};
+    if (explicit.isEmpty) {
+      extra.remove('explicitProperties');
+    } else {
+      extra['explicitProperties'] = explicit.toList(growable: false);
+    }
+    return scope.withComponentConfig(config.copyWith(extra: extra));
+  }
+
+  /// Returns property keys explicitly edited by the user on [config].
+  Set<String> explicitProperties(StudioComponentConfig config) {
+    final Object? raw = config.extra['explicitProperties'];
+    if (raw is! List<Object?>) return <String>{};
+    return <String>{
+      for (final Object? item in raw)
+        if (item is String) item,
+    };
   }
 
   /// Ensures a scope has all known catalog components with sanitized values.

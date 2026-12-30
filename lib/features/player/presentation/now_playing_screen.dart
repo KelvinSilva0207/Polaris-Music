@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
@@ -54,6 +56,119 @@ const Track _idleTrack = Track(
   durationMs: 0,
 );
 
+/// Métricas exclusivas de la composición de escritorio Windows Ambient Premium.
+///
+/// Separadas de [_PlayerComposition] y de los valores de Android: deciden
+/// por geometría real (ancho y alto) cuándo caben dos zonas sin overflow y
+/// calculan tamaños continuos para evitar saltos bruscos al redimensionar.
+class _WindowsDesktopMetrics {
+  const _WindowsDesktopMetrics({
+    required this.twoZone,
+    required this.full,
+    required this.horizontalPadding,
+    required this.verticalPadding,
+    required this.innerWidth,
+    required this.innerHeight,
+    required this.zoneGap,
+    required this.leftWidth,
+    required this.rightWidth,
+    required this.rowWidth,
+    required this.artworkSize,
+    required this.infoGap,
+    required this.lyricsGap,
+  });
+
+  /// Dos zonas amplias (escritorio estándar y panorámico).
+  static const double fullMinWidth = 1040;
+  static const double fullMinHeight = 600;
+
+  /// Dos zonas compactas (escritorio reducido o ventana ancha y baja).
+  static const double twoZoneMinWidth = 860;
+  static const double twoZoneMinHeight = 460;
+
+  /// Ancho máximo del bloque centrado en pantallas panorámicas.
+  static const double maxContentWidth = 1180;
+
+  factory _WindowsDesktopMetrics.fromConstraints(BoxConstraints constraints) {
+    final double width = constraints.maxWidth.isFinite
+        ? constraints.maxWidth
+        : 1280;
+    final double height = constraints.maxHeight.isFinite
+        ? constraints.maxHeight
+        : 800;
+
+    final bool full = width >= fullMinWidth && height >= fullMinHeight;
+    final bool twoZone = width >= twoZoneMinWidth && height >= twoZoneMinHeight;
+
+    final double horizontalPadding = (width * 0.036).clamp(24.0, 56.0);
+    final double verticalPadding = (height * 0.03).clamp(10.0, 28.0);
+    final double availableWidth = math.max(width - horizontalPadding * 2, 160);
+    final double innerWidth = math.min(maxContentWidth, availableWidth);
+    final double innerHeight = math.max(
+      180.0,
+      height - verticalPadding * 2 - 58,
+    );
+
+    final double zoneGap = (innerWidth * 0.045).clamp(24.0, 56.0);
+    final double leftFraction = full ? 0.44 : 0.41;
+    final double usableWidth = math.max(innerWidth - zoneGap, 240);
+    final double leftWidth = (usableWidth * leftFraction).clamp(220.0, 480.0);
+    final double rightWidth = math.min(
+      560.0,
+      math.max(240.0, usableWidth - leftWidth),
+    );
+
+    final double maxByWidth = math.max(160.0, leftWidth - 8);
+    final double maxByHeight = innerHeight * (full ? 0.78 : 0.72);
+    final double artworkSize = math
+        .min(maxByWidth, maxByHeight)
+        .clamp(190.0, 430.0)
+        .toDouble();
+
+    final double rowWidth = leftWidth + zoneGap + rightWidth;
+
+    return _WindowsDesktopMetrics(
+      twoZone: twoZone,
+      full: full,
+      horizontalPadding: horizontalPadding,
+      verticalPadding: verticalPadding,
+      innerWidth: innerWidth,
+      innerHeight: innerHeight,
+      zoneGap: zoneGap,
+      leftWidth: leftWidth,
+      rightWidth: rightWidth,
+      rowWidth: rowWidth,
+      artworkSize: artworkSize,
+      infoGap: full ? 12 : 8,
+      lyricsGap: full ? 18 : 10,
+    );
+  }
+
+  final bool twoZone;
+  final bool full;
+  final double horizontalPadding;
+  final double verticalPadding;
+  final double innerWidth;
+  final double innerHeight;
+  final double zoneGap;
+  final double leftWidth;
+  final double rightWidth;
+  final double rowWidth;
+  final double artworkSize;
+  final double infoGap;
+  final double lyricsGap;
+
+  double get headerWidth =>
+      math.min(rowWidth, innerWidth + horizontalPadding * 2);
+}
+
+/// Composición responsive que usa el reproductor.
+///
+/// Separa las ramas de Android, Windows y espacio compacto. En VISUAL-04B las
+/// tres comparten todavía la columna clásica; las fases de rediseño cambian
+/// cada rama sin tocar el resolver de Studio, los tokens ni la reproducción.
+enum _PlayerComposition { compact, android, windows }
+
 /// Medidas de la composición calculadas una sola vez por constraints.
 ///
 /// El reproductor mantiene una sola columna: carátula, información y controles
@@ -76,7 +191,10 @@ class _PlayerLayout {
     required this.lyricsGap,
   });
 
-  factory _PlayerLayout.fromConstraints(BoxConstraints constraints) {
+  factory _PlayerLayout.fromConstraints(
+    BoxConstraints constraints, {
+    bool isAndroid = false,
+  }) {
     final double width = constraints.maxWidth.isFinite
         ? constraints.maxWidth
         : 560;
@@ -95,19 +213,32 @@ class _PlayerLayout {
     final bool short = height < 640;
     final bool wide = width >= 900;
     final bool compact = narrow || short;
+    final bool desktopWide = wide && !isAndroid;
 
-    final double horizontalPadding = narrow ? 16 : (wide ? 36 : 20);
-    final double verticalPadding = short ? 8 : (wide ? 20 : 12);
+    // Android Ambient Premium aísla sus medidas: carátula más protagonista
+    // (62 % del ancho, tope 340 dp), márgenes laterales constantes y menos
+    // aire vertical. Windows conserva intactos sus umbrales y su presupuesto.
+    final double horizontalPadding = isAndroid
+        ? (narrow ? 16 : 20)
+        : (narrow ? 16 : (wide ? 36 : 20));
+    final double verticalPadding = isAndroid
+        ? (short ? 8 : 14)
+        : (short ? 8 : (wide ? 20 : 12));
     final double availableWidth = math.max(width - horizontalPadding * 2, 120);
-    final double contentWidth = math.min(wide ? 720 : 560, availableWidth);
+    final double contentWidth = math.min(
+      isAndroid ? 560 : (wide ? 720 : 560),
+      availableWidth,
+    );
 
     // La carátula nunca se queda con el alto que necesitan la información y
     // el transporte. En escritorio reserva más espacio para que progreso y
-    // controles queden a la vista; en ventanas bajas cede aún más altura. El
-    // 58 % del ancho la mantiene protagonista sin saltos entre teléfonos y
-    // tablets, y el tope de 420 dp cumple la especificación de esta fase.
+    // controles queden a la vista; en ventanas bajas cede aún más altura.
     final double heightBudget;
-    if (wide) {
+    if (isAndroid) {
+      heightBudget = short
+          ? math.max(height - 380, height * 0.28)
+          : math.min(height * 0.50, math.max(height * 0.34, height - 390));
+    } else if (wide) {
       heightBudget = math.max(height - 440, height * 0.30);
     } else if (short) {
       heightBudget = math.max(height - 390, height * 0.30);
@@ -117,8 +248,12 @@ class _PlayerLayout {
         math.max(height * 0.36, height - 360),
       );
     }
-    double artworkSize = math.min(width * 0.58, heightBudget);
-    artworkSize = artworkSize.clamp(180.0, 420.0).toDouble();
+    double artworkSize = isAndroid
+        ? math.min(width * 0.62, heightBudget)
+        : math.min(width * 0.58, heightBudget);
+    artworkSize = artworkSize
+        .clamp(isAndroid ? 168.0 : 180.0, isAndroid ? 340.0 : 420.0)
+        .toDouble();
     artworkSize = math.min(artworkSize, math.max(contentWidth - 8, 140));
 
     return _PlayerLayout(
@@ -129,9 +264,9 @@ class _PlayerLayout {
       verticalPadding: verticalPadding,
       contentWidth: contentWidth,
       artworkSize: artworkSize,
-      stageGap: compact ? 12 : (wide ? 24 : 18),
-      infoGap: compact ? 4 : (wide ? 10 : 6),
-      lyricsGap: compact ? 10 : (wide ? 18 : 14),
+      stageGap: compact ? 12 : (isAndroid ? 18 : (wide ? 24 : 18)),
+      infoGap: compact ? 4 : (desktopWide ? 10 : 6),
+      lyricsGap: compact ? 10 : (isAndroid ? 12 : (wide ? 18 : 14)),
     );
   }
 
@@ -149,6 +284,16 @@ class _PlayerLayout {
   /// La cabecera usa el ancho de la columna más sus márgenes para que el
   /// botón de volver y el menú queden alineados con el contenido en Windows.
   double get headerWidth => contentWidth + horizontalPadding * 2;
+
+  /// Elige la rama responsive con las medidas ya calculadas y la plataforma.
+  ///
+  /// Windows solo usa su composición de escritorio cuando hay ancho de
+  /// escritorio (`wide`); en ventanas estrechas comparte la columna de Android.
+  _PlayerComposition compositionFor({required bool isDesktop}) {
+    if (compact) return _PlayerComposition.compact;
+    if (isDesktop && wide) return _PlayerComposition.windows;
+    return _PlayerComposition.android;
+  }
 }
 
 /// Escala tipográfica del reproductor derivada del tema activo.
@@ -425,182 +570,508 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     final VoidCallback onNext = hasTrack ? controller.next : () {};
     final VoidCallback onLyrics = hasTrack ? _toggleLyrics : () {};
 
-    return Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        _DynamicBackdrop(
-          accent: coverAccent,
-          background: background,
-          backdrop: backdrop,
-        ),
-        LayoutBuilder(
-          key: const ValueKey<String>('player'),
-          builder: (BuildContext context, BoxConstraints constraints) {
-            // Una sola composición para cualquier ancho: ni franja lateral
-            // ni tarjeta flotante. Todas las medidas salen del mismo cálculo
-            // para que el layout no dependa de condiciones dispersas.
-            final _PlayerLayout layout = _PlayerLayout.fromConstraints(
-              constraints,
-            );
-            final double textScale = MediaQuery.textScalerOf(context).scale(1);
-            final ResolvedNowPlayingLayout resolvedStudioLayout = studio
-                .resolveLayout(
-                  width: constraints.maxWidth.isFinite
-                      ? constraints.maxWidth
-                      : 420,
-                  height: constraints.maxHeight.isFinite
-                      ? constraints.maxHeight
-                      : 640,
-                  textScale: textScale,
-                );
-            final double studioArtworkScale = studio.artworkScale;
-            final double stageSize = (layout.artworkSize * studioArtworkScale)
-                .clamp(120.0, 420.0)
-                .toDouble();
-            final Widget stage = _PlayerStage(
-              track: track,
-              config: effectiveConfig,
-              accent: accent,
-              playing: playing,
-              showLyrics: showLyrics,
-              expanded: showLyrics,
-              size: stageSize,
-              studio: studio,
-              onSeekFraction: onSeekFraction,
-              onPrevious: onPrevious,
-              onNext: onNext,
-              onLyrics: onLyrics,
-              onCloseLyrics: _toggleLyrics,
-              onMinimize: _minimizePlayer,
-            );
-            final Widget controls = _PlayerColumn(
-              config: effectiveConfig,
-              accent: accent,
-              controller: controller,
-              track: track,
-              onSeekFraction: onSeekFraction,
-              hasTrack: hasTrack,
-              playerStyle: playerStyle,
-              compact: layout.compact,
-              studio: studio,
-              onOpenQueue: () => _openQueueSheet(accent),
-              onOpenMore: () => _openMoreSheet(accent, track),
-            );
-            final Widget topBar = Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: layout.headerWidth),
-                child: _PlayerTopBar(
-                  track: track,
-                  accent: accent,
-                  hasTrack: hasTrack,
-                  onBack: _minimizePlayer,
-                  moreControls: _SectionMenu(
-                    key: const ValueKey<String>('player-more'),
-                    accent: accent,
-                    onNavigate: (AppSection section) =>
-                        ref.read(appSectionProvider.notifier).state = section,
-                  ),
-                ),
-              ),
-            );
+    final bool isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    final bool isWindows = defaultTargetPlatform == TargetPlatform.windows;
 
-            return Column(
+    return LayoutBuilder(
+      key: const ValueKey<String>('player'),
+      builder: (BuildContext context, BoxConstraints constraints) {
+        // Todas las medidas salen del mismo cálculo para que el layout no
+        // dependa de condiciones dispersas. Android conserva 04C-R; Windows
+        // decide por geometría real (ancho y alto) si usa dos zonas.
+        final _PlayerLayout layout = _PlayerLayout.fromConstraints(
+          constraints,
+          isAndroid: isAndroid,
+        );
+        final _PlayerComposition composition = layout.compositionFor(
+          isDesktop: isWindows,
+        );
+        final _WindowsDesktopMetrics? desktopMetrics = isWindows && !isAndroid
+            ? _WindowsDesktopMetrics.fromConstraints(constraints)
+            : null;
+        final bool windowsTwoZone =
+            desktopMetrics != null &&
+            desktopMetrics.twoZone &&
+            !studio.hasLayoutOverrides;
+        final double textScale = MediaQuery.textScalerOf(context).scale(1);
+        final ResolvedNowPlayingLayout resolvedStudioLayout = studio
+            .resolveLayout(
+              width: constraints.maxWidth.isFinite ? constraints.maxWidth : 420,
+              height: constraints.maxHeight.isFinite
+                  ? constraints.maxHeight
+                  : 640,
+              textScale: textScale,
+            );
+        final double studioArtworkScale = studio.artworkScale;
+        final double baseArtworkSize = windowsTwoZone
+            ? desktopMetrics.artworkSize
+            : layout.artworkSize;
+        // En dos zonas el escenario vive en una columna de ancho leftWidth:
+        // Studio puede reducirlo o ampliarlo dentro de [120, 430], pero nunca
+        // por encima de ese ancho (si no, Center recorta solo el ancho y la
+        // carátula deja de ser cuadrada en escalas grandes como 1.2).
+        final double maxStageSize = windowsTwoZone
+            ? math.min(430.0, desktopMetrics.leftWidth)
+            : 420.0;
+        final double stageSize = (baseArtworkSize * studioArtworkScale)
+            .clamp(120.0, maxStageSize)
+            .toDouble();
+        Widget stage = _PlayerStage(
+          track: track,
+          config: effectiveConfig,
+          accent: accent,
+          playing: playing,
+          showLyrics: showLyrics,
+          expanded: showLyrics,
+          size: stageSize,
+          studio: studio,
+          onSeekFraction: onSeekFraction,
+          onPrevious: onPrevious,
+          onNext: onNext,
+          onLyrics: onLyrics,
+          onCloseLyrics: _toggleLyrics,
+          onMinimize: _minimizePlayer,
+        );
+        // Halo ambiental de Android (04C-R) intacto. Windows usa su propio
+        // halo sutil únicamente en la composición de dos zonas y sin letras.
+        if (isAndroid && !showLyrics) {
+          stage = _AmbientArtworkHalo(
+            size: stageSize,
+            accent: accent,
+            child: stage,
+          );
+        } else if (windowsTwoZone && !showLyrics) {
+          stage = _WindowsAmbientArtworkHalo(
+            size: stageSize,
+            accent: coverAccent,
+            child: stage,
+          );
+        }
+        final Widget controls = _PlayerColumn(
+          config: effectiveConfig,
+          accent: accent,
+          controller: controller,
+          track: track,
+          onSeekFraction: onSeekFraction,
+          hasTrack: hasTrack,
+          playerStyle: playerStyle,
+          compact: windowsTwoZone ? !desktopMetrics.full : layout.compact,
+          android: isAndroid,
+          studio: studio,
+          onOpenQueue: () => _openQueueSheet(accent),
+          onOpenMore: () => _openMoreSheet(accent, track),
+        );
+        final Widget topBar = Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: windowsTwoZone
+                  ? desktopMetrics.headerWidth
+                  : layout.headerWidth,
+            ),
+            child: _PlayerTopBar(
+              track: track,
+              accent: accent,
+              hasTrack: hasTrack,
+              android: isAndroid,
+              onBack: _minimizePlayer,
+              moreControls: _SectionMenu(
+                key: const ValueKey<String>('player-more'),
+                accent: accent,
+                onNavigate: (AppSection section) =>
+                    ref.read(appSectionProvider.notifier).state = section,
+              ),
+            ),
+          ),
+        );
+
+        return Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            _DynamicBackdrop(
+              accent: coverAccent,
+              background: background,
+              backdrop: backdrop,
+              ambientPremium: isAndroid,
+              windowsAmbient: windowsTwoZone,
+            ),
+            Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 topBar,
                 Expanded(
-                  child: showLyrics
-                      ? Column(
-                          children: <Widget>[
-                            Expanded(flex: 3, child: stage),
-                            Flexible(
-                              flex: 2,
-                              fit: FlexFit.loose,
-                              child: SingleChildScrollView(
-                                padding: EdgeInsets.fromLTRB(
-                                  layout.horizontalPadding,
-                                  0,
-                                  layout.horizontalPadding,
-                                  layout.verticalPadding,
-                                ),
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: layout.contentWidth,
-                                  ),
-                                  child: controls,
-                                ),
-                              ),
-                            ),
-                          ],
-                        )
-                      : Center(
-                          child: SingleChildScrollView(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: layout.horizontalPadding,
-                              vertical: layout.verticalPadding,
-                            ),
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: layout.contentWidth,
-                              ),
-                              child: studio.hasLayoutOverrides
-                                  ? _StudioLayout(
-                                      resolved: resolvedStudioLayout,
-                                      stage: stage,
-                                      track: track,
-                                      accent: accent,
-                                      controller: controller,
-                                      onSeekFraction: onSeekFraction,
-                                      hasTrack: hasTrack,
-                                      studio: studio,
-                                      onOpenQueue: () =>
-                                          _openQueueSheet(accent),
-                                      onOpenMore: () =>
-                                          _openMoreSheet(accent, track),
-                                      onLyrics: onLyrics,
-                                      onMinimize: _minimizePlayer,
-                                    )
-                                  : Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.center,
-                                      children: <Widget>[
-                                        stage,
-                                        SizedBox(height: layout.stageGap),
-                                        _TrackInfo(
-                                          track: track,
-                                          accent: accent,
-                                          hasTrack: hasTrack,
-                                          narrow: layout.narrow,
-                                          wide: layout.wide,
-                                          studio: studio,
-                                        ),
-                                        SizedBox(height: layout.infoGap),
-                                        if (studio.lyricsPeekVisible)
-                                          Opacity(
-                                            opacity: studio.lyricsPeekOpacity,
-                                            child: _LyricsPeek(
-                                              enabled: hasTrack,
-                                              onPressed: onLyrics,
-                                            ),
-                                          ),
-                                        SizedBox(
-                                          height: studio.lyricsPeekVisible
-                                              ? layout.lyricsGap
-                                              : layout.infoGap,
-                                        ),
-                                        controls,
-                                      ],
-                                    ),
-                            ),
-                          ),
-                        ),
+                  child: _PlayerContent(
+                    layout: layout,
+                    composition: composition,
+                    android: isAndroid,
+                    desktopMetrics: desktopMetrics,
+                    showLyrics: showLyrics,
+                    hasLayoutOverrides: studio.hasLayoutOverrides,
+                    resolvedStudioLayout: resolvedStudioLayout,
+                    stage: stage,
+                    controls: controls,
+                    track: track,
+                    accent: accent,
+                    hasTrack: hasTrack,
+                    studio: studio,
+                    controller: controller,
+                    onSeekFraction: onSeekFraction,
+                    onLyrics: onLyrics,
+                    onMinimize: _minimizePlayer,
+                    onOpenQueue: () => _openQueueSheet(accent),
+                    onOpenMore: () => _openMoreSheet(accent, track),
+                  ),
                 ),
               ],
-            );
-          },
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Contenido central del reproductor: letras, layout personalizado de Studio
+/// o composición clásica. Mantiene fuera de [NowPlayingScreen] las ramas de
+/// presentación para que las fases de rediseño trabajen sobre composiciones
+/// privadas sin tocar el estado del reproductor ni los contratos de Studio.
+class _PlayerContent extends StatelessWidget {
+  const _PlayerContent({
+    required this.layout,
+    required this.composition,
+    required this.android,
+    required this.desktopMetrics,
+    required this.showLyrics,
+    required this.hasLayoutOverrides,
+    required this.resolvedStudioLayout,
+    required this.stage,
+    required this.controls,
+    required this.track,
+    required this.accent,
+    required this.hasTrack,
+    required this.studio,
+    required this.controller,
+    required this.onSeekFraction,
+    required this.onLyrics,
+    required this.onMinimize,
+    required this.onOpenQueue,
+    required this.onOpenMore,
+  });
+
+  final _PlayerLayout layout;
+  final _PlayerComposition composition;
+  final bool android;
+  final _WindowsDesktopMetrics? desktopMetrics;
+  final bool showLyrics;
+  final bool hasLayoutOverrides;
+  final ResolvedNowPlayingLayout resolvedStudioLayout;
+  final Widget stage;
+  final Widget controls;
+  final Track track;
+  final Color accent;
+  final bool hasTrack;
+  final NowPlayingStudioResolver studio;
+  final PlayerController controller;
+  final ValueChanged<double> onSeekFraction;
+  final VoidCallback onLyrics;
+  final VoidCallback onMinimize;
+  final VoidCallback onOpenQueue;
+  final VoidCallback onOpenMore;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool windowsTwoZone =
+        desktopMetrics != null &&
+        desktopMetrics!.twoZone &&
+        !hasLayoutOverrides;
+    if (showLyrics) {
+      if (windowsTwoZone) {
+        return _WindowsTwoZoneComposition(
+          metrics: desktopMetrics!,
+          composition: composition,
+          stage: stage,
+          controls: controls,
+          track: track,
+          accent: accent,
+          hasTrack: hasTrack,
+          studio: studio,
+          onLyrics: onLyrics,
+          showingLyrics: true,
+        );
+      }
+      return _LyricsComposition(
+        layout: layout,
+        stage: stage,
+        controls: controls,
+      );
+    }
+    if (windowsTwoZone) {
+      return _WindowsTwoZoneComposition(
+        metrics: desktopMetrics!,
+        composition: composition,
+        stage: stage,
+        controls: controls,
+        track: track,
+        accent: accent,
+        hasTrack: hasTrack,
+        studio: studio,
+        onLyrics: onLyrics,
+        showingLyrics: false,
+      );
+    }
+    final Widget content = hasLayoutOverrides
+        ? _StudioLayout(
+            resolved: resolvedStudioLayout,
+            stage: stage,
+            track: track,
+            accent: accent,
+            controller: controller,
+            onSeekFraction: onSeekFraction,
+            hasTrack: hasTrack,
+            studio: studio,
+            onOpenQueue: onOpenQueue,
+            onOpenMore: onOpenMore,
+            onLyrics: onLyrics,
+            onMinimize: onMinimize,
+          )
+        : _ClassicComposition(
+            layout: layout,
+            composition: composition,
+            android: android,
+            stage: stage,
+            controls: controls,
+            track: track,
+            accent: accent,
+            hasTrack: hasTrack,
+            studio: studio,
+            onLyrics: onLyrics,
+          );
+    return Center(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.symmetric(
+          horizontal: layout.horizontalPadding,
+          vertical: layout.verticalPadding,
         ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: layout.contentWidth),
+          child: content,
+        ),
+      ),
+    );
+  }
+}
+
+/// Composición Windows Ambient Premium de dos zonas (solo escritorio Windows).
+///
+/// Zona izquierda: escenario de carátula dominante (o letras expandidas al
+/// activarlas). Zona derecha: jerarquía editorial alineada a la izquierda,
+/// acceso a letras y bloque de control existente.
+class _WindowsTwoZoneComposition extends StatelessWidget {
+  const _WindowsTwoZoneComposition({
+    required this.metrics,
+    required this.composition,
+    required this.stage,
+    required this.controls,
+    required this.track,
+    required this.accent,
+    required this.hasTrack,
+    required this.studio,
+    required this.onLyrics,
+    required this.showingLyrics,
+  });
+
+  final _WindowsDesktopMetrics metrics;
+  final _PlayerComposition composition;
+  final Widget stage;
+  final Widget controls;
+  final Track track;
+  final Color accent;
+  final bool hasTrack;
+  final NowPlayingStudioResolver studio;
+  final VoidCallback onLyrics;
+  final bool showingLyrics;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget leftZone = SizedBox(
+      key: const ValueKey<String>('player-windows-left-zone'),
+      width: metrics.leftWidth,
+      child: showingLyrics
+          ? SizedBox(height: metrics.innerHeight, child: stage)
+          : Center(child: stage),
+    );
+
+    final Widget rightColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _TrackInfo(
+          track: track,
+          accent: accent,
+          hasTrack: hasTrack,
+          narrow: false,
+          wide: metrics.full,
+          alignStart: true,
+          showAlbum: true,
+          studio: studio,
+        ),
+        if (!showingLyrics && studio.lyricsPeekVisible) ...<Widget>[
+          SizedBox(height: metrics.infoGap),
+          Opacity(
+            opacity: studio.lyricsPeekOpacity,
+            child: _LyricsPeek(enabled: hasTrack, onPressed: onLyrics),
+          ),
+        ],
+        SizedBox(
+          height: !showingLyrics && studio.lyricsPeekVisible
+              ? metrics.lyricsGap
+              : metrics.infoGap,
+        ),
+        controls,
       ],
+    );
+
+    final Widget rightZone = SizedBox(
+      key: const ValueKey<String>('player-windows-right-zone'),
+      width: metrics.rightWidth,
+      child: SingleChildScrollView(child: rightColumn),
+    );
+
+    return KeyedSubtree(
+      key: ValueKey<String>('player-composition-${composition.name}'),
+      child: Center(
+        key: const ValueKey<String>('player-windows-two-zone'),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: metrics.horizontalPadding,
+            vertical: metrics.verticalPadding,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: metrics.innerWidth),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                leftZone,
+                SizedBox(width: metrics.zoneGap),
+                Flexible(child: rightZone),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Letras expandidas: sustituyen la carátula en el escenario y los controles
+/// quedan debajo con scroll propio.
+class _LyricsComposition extends StatelessWidget {
+  const _LyricsComposition({
+    required this.layout,
+    required this.stage,
+    required this.controls,
+  });
+
+  final _PlayerLayout layout;
+  final Widget stage;
+  final Widget controls;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: <Widget>[
+      Expanded(flex: 3, child: stage),
+      Flexible(
+        flex: 2,
+        fit: FlexFit.loose,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            layout.horizontalPadding,
+            0,
+            layout.horizontalPadding,
+            layout.verticalPadding,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: layout.contentWidth),
+            child: controls,
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+/// Composición clásica (sin overrides de Studio).
+///
+/// [composition] separa las ramas responsive de Android, Windows y compacta.
+/// En esta fase las tres comparten la columna vertical actual, con las mismas
+/// claves, gaps y widgets, para no cambiar la apariencia. Las ramas de Android
+/// y Windows se desarrollan en las fases siguientes sin duplicar el resto.
+class _ClassicComposition extends StatelessWidget {
+  const _ClassicComposition({
+    required this.layout,
+    required this.composition,
+    required this.android,
+    required this.stage,
+    required this.controls,
+    required this.track,
+    required this.accent,
+    required this.hasTrack,
+    required this.studio,
+    required this.onLyrics,
+  });
+
+  final _PlayerLayout layout;
+  final _PlayerComposition composition;
+  final bool android;
+  final Widget stage;
+  final Widget controls;
+  final Track track;
+  final Color accent;
+  final bool hasTrack;
+  final NowPlayingStudioResolver studio;
+  final VoidCallback onLyrics;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget column = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        stage,
+        SizedBox(height: layout.stageGap),
+        _TrackInfo(
+          track: track,
+          accent: accent,
+          hasTrack: hasTrack,
+          narrow: layout.narrow,
+          wide: layout.wide,
+          android: android,
+          studio: studio,
+        ),
+        SizedBox(height: layout.infoGap),
+        if (studio.lyricsPeekVisible)
+          Opacity(
+            opacity: studio.lyricsPeekOpacity,
+            child: _LyricsPeek(
+              enabled: hasTrack,
+              onPressed: onLyrics,
+              pill: android,
+            ),
+          ),
+        SizedBox(
+          height: studio.lyricsPeekVisible ? layout.lyricsGap : layout.infoGap,
+        ),
+        controls,
+      ],
+    );
+    final Widget body = switch (composition) {
+      _PlayerComposition.compact => column,
+      _PlayerComposition.android => column,
+      _PlayerComposition.windows => column,
+    };
+    return KeyedSubtree(
+      key: ValueKey<String>('player-composition-${composition.name}'),
+      child: body,
     );
   }
 }
@@ -619,6 +1090,7 @@ class _PlayerColumn extends ConsumerWidget {
     required this.hasTrack,
     required this.playerStyle,
     required this.compact,
+    required this.android,
     required this.studio,
     required this.onOpenQueue,
     required this.onOpenMore,
@@ -632,6 +1104,7 @@ class _PlayerColumn extends ConsumerWidget {
   final bool hasTrack;
   final CompactStyleConfig playerStyle;
   final bool compact;
+  final bool android;
   final NowPlayingStudioResolver studio;
   final VoidCallback onOpenQueue;
   final VoidCallback onOpenMore;
@@ -656,6 +1129,7 @@ class _PlayerColumn extends ConsumerWidget {
           playerStyle: playerStyle,
           accent: accent,
           compact: compact,
+          android: android,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -665,13 +1139,18 @@ class _PlayerColumn extends ConsumerWidget {
                     : config.progressColor,
                 onSeekFraction: onSeekFraction,
                 studio: studio,
+                android: android,
               ),
-              SizedBox(height: compact ? 6 : 8),
+              SizedBox(
+                key: const ValueKey<String>('player-progress-gap'),
+                height: android ? (compact ? 4 : 6) : (compact ? 6 : 8),
+              ),
               _TransportControls(
                 controller: controller,
                 accent: accent,
                 hasTrack: hasTrack,
                 studio: studio,
+                android: android,
               ),
               SizedBox(height: compact ? 2 : 4),
               _PlayerBottomRow(
@@ -679,6 +1158,7 @@ class _PlayerColumn extends ConsumerWidget {
                 accent: accent,
                 hasTrack: hasTrack,
                 studio: studio,
+                android: android,
                 onOpenQueue: onOpenQueue,
               ),
             ],
@@ -1195,30 +1675,40 @@ class _GlassControlSurface extends StatelessWidget {
     required this.playerStyle,
     required this.accent,
     required this.compact,
+    this.android = false,
   });
 
   final Widget child;
   final CompactStyleConfig playerStyle;
   final Color accent;
   final bool compact;
+  final bool android;
 
   @override
   Widget build(BuildContext context) {
     final PolarisTokens tokens = context.tokens;
     final double radius = playerStyle.cornerRadius.clamp(16, 36).toDouble();
-    final double blur = math.min(playerStyle.blur, 24);
+    // Glassmorphism moderado en Android: el desenfoque no pasa de 18.
+    final double blur = math.min(playerStyle.blur, android ? 18 : 24);
     final bool flat = playerStyle.cardStyle == CardStyle.flatMinimal;
     final Color panelColor = flat
         ? tokens.surface.withValues(
             alpha: playerStyle.opacity.clamp(0.72, 0.96),
           )
         : tokens.panelColor;
-    final EdgeInsetsGeometry padding = EdgeInsets.fromLTRB(
-      compact ? 10 : 14,
-      compact ? 10 : 14,
-      compact ? 10 : 14,
-      compact ? 6 : 8,
-    );
+    final EdgeInsetsGeometry padding = android
+        ? EdgeInsets.fromLTRB(
+            compact ? 10 : 14,
+            compact ? 10 : 12,
+            compact ? 10 : 14,
+            compact ? 8 : 8,
+          )
+        : EdgeInsets.fromLTRB(
+            compact ? 10 : 14,
+            compact ? 10 : 14,
+            compact ? 10 : 14,
+            compact ? 6 : 8,
+          );
     final BoxDecoration inner = tokens.panelDecoration(
       radius: radius,
       color: panelColor,
@@ -1303,6 +1793,7 @@ class _PlayerBottomRow extends ConsumerWidget {
     required this.accent,
     required this.hasTrack,
     required this.studio,
+    this.android = false,
     required this.onOpenQueue,
   });
 
@@ -1310,6 +1801,7 @@ class _PlayerBottomRow extends ConsumerWidget {
   final Color accent;
   final bool hasTrack;
   final NowPlayingStudioResolver studio;
+  final bool android;
   final VoidCallback onOpenQueue;
 
   @override
@@ -1324,9 +1816,9 @@ class _PlayerBottomRow extends ConsumerWidget {
 
     return Padding(
       key: const ValueKey<String>('player-bottom-row'),
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+      padding: EdgeInsets.symmetric(horizontal: android ? 2 : 4),
       child: SizedBox(
-        height: 40,
+        height: android ? 44 : 40,
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.center,
@@ -1340,7 +1832,7 @@ class _PlayerBottomRow extends ConsumerWidget {
                   color: context.inkAlpha(0.68),
                   icon: const Icon(Icons.queue_music_rounded, size: 20),
                   style: IconButton.styleFrom(
-                    minimumSize: const Size(40, 40),
+                    minimumSize: Size.square(android ? 44 : 40),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ),
@@ -1691,6 +2183,7 @@ class _PlayerTopBar extends ConsumerWidget {
     required this.track,
     required this.accent,
     required this.hasTrack,
+    this.android = false,
     required this.onBack,
     required this.moreControls,
   });
@@ -1698,6 +2191,7 @@ class _PlayerTopBar extends ConsumerWidget {
   final Track track;
   final Color accent;
   final bool hasTrack;
+  final bool android;
   final VoidCallback onBack;
   final Widget moreControls;
 
@@ -1711,7 +2205,9 @@ class _PlayerTopBar extends ConsumerWidget {
 
     return Padding(
       key: const ValueKey<String>('player-top-bar'),
-      padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
+      padding: android
+          ? const EdgeInsets.fromLTRB(6, 2, 6, 0)
+          : const EdgeInsets.fromLTRB(8, 10, 8, 0),
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
           // El álbum ocupa solo el hueco entre los botones laterales. Sin este
@@ -1719,10 +2215,10 @@ class _PlayerTopBar extends ConsumerWidget {
           // ventanas estrechas aunque el texto siguiera centrado.
           final double albumWidth = math.min(
             220,
-            math.max(72, constraints.maxWidth - 192),
+            math.max(72, constraints.maxWidth - (android ? 160 : 192)),
           );
           return SizedBox(
-            height: 48,
+            height: android ? 44 : 48,
             child: Stack(
               alignment: Alignment.center,
               children: <Widget>[
@@ -1741,6 +2237,10 @@ class _PlayerTopBar extends ConsumerWidget {
                   child: IconButton(
                     tooltip: 'Volver',
                     iconSize: 22,
+                    padding: android ? EdgeInsets.zero : null,
+                    constraints: android
+                        ? const BoxConstraints.tightFor(width: 44, height: 44)
+                        : null,
                     onPressed: onBack,
                     icon: Icon(
                       Icons.arrow_back_ios_new_rounded,
@@ -1756,6 +2256,13 @@ class _PlayerTopBar extends ConsumerWidget {
                       IconButton(
                         tooltip: 'Propiedades de la pista',
                         iconSize: 20,
+                        padding: android ? EdgeInsets.zero : null,
+                        constraints: android
+                            ? const BoxConstraints.tightFor(
+                                width: 44,
+                                height: 44,
+                              )
+                            : null,
                         onPressed: hasTrack
                             ? () => TrackPropertiesModal.show(
                                 context: context,
@@ -1857,6 +2364,9 @@ class _TrackInfo extends StatelessWidget {
     required this.hasTrack,
     required this.narrow,
     required this.wide,
+    this.android = false,
+    this.alignStart = false,
+    this.showAlbum = false,
     required this.studio,
   });
 
@@ -1865,6 +2375,13 @@ class _TrackInfo extends StatelessWidget {
   final bool hasTrack;
   final bool narrow;
   final bool wide;
+  final bool android;
+
+  /// Escritorio Windows: alinea el bloque a la izquierda en la zona derecha.
+  final bool alignStart;
+
+  /// Escritorio Windows: muestra el álbum como metadato secundario.
+  final bool showAlbum;
   final NowPlayingStudioResolver studio;
 
   /// Solo muestra datos técnicos reales de la pista. Un archivo local con
@@ -1881,66 +2398,190 @@ class _TrackInfo extends StatelessWidget {
     final String technical = hasTrack && studio.metadataVisible
         ? _technicalLabel()
         : '';
+    final String album = hasTrack && showAlbum ? track.album.trim() : '';
+    final bool titleExplicit = studio.hasExplicitProperty(
+      NowPlayingComponentId.title,
+      'alignment',
+    );
+    final bool artistExplicit = studio.hasExplicitProperty(
+      NowPlayingComponentId.artist,
+      'alignment',
+    );
+    final bool metadataExplicit = studio.hasExplicitProperty(
+      NowPlayingComponentId.metadata,
+      'alignment',
+    );
+    final TextAlign titleAlign = alignStart && !titleExplicit
+        ? TextAlign.left
+        : studio.titleAlign;
+    final TextAlign artistAlign = alignStart && !artistExplicit
+        ? TextAlign.left
+        : studio.artistAlign;
+    final TextAlign metaAlign = alignStart && !metadataExplicit
+        ? TextAlign.left
+        : studio.metadataAlign;
+    // Windows two-zone defaults to left alignment; only an explicit Studio
+    // alignment adapts the cross axis and gives text full width so TextAlign
+    // takes effect inside the right zone.
+    final CrossAxisAlignment columnCross = !alignStart
+        ? CrossAxisAlignment.center
+        : switch (titleAlign) {
+            TextAlign.right => CrossAxisAlignment.end,
+            TextAlign.center => CrossAxisAlignment.center,
+            _ => CrossAxisAlignment.start,
+          };
+    Widget studioText(Widget child, bool explicit) =>
+        explicit ? SizedBox(width: double.infinity, child: child) : child;
     return SizedBox(
       width: double.infinity,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        crossAxisAlignment: columnCross,
         children: <Widget>[
           _maybeOpacity(
             studio.titleOpacity,
-            Text(
-              track.title,
-              textAlign: studio.titleAlign,
-              maxLines: studio.titleMaxLines,
-              overflow: TextOverflow.ellipsis,
-              style: _studioTextStyle(
-                type.title,
-                studio.titleScale,
-                color:
-                    studio.titleColor ??
-                    (hasTrack ? null : context.inkAlpha(0.45)),
+            studioText(
+              Text(
+                track.title,
+                textAlign: titleAlign,
+                maxLines: studio.titleMaxLines,
+                overflow: TextOverflow.ellipsis,
+                style: _studioTextStyle(
+                  type.title,
+                  studio.titleScale,
+                  color:
+                      studio.titleColor ??
+                      (hasTrack ? null : context.inkAlpha(0.45)),
+                ),
               ),
+              titleExplicit,
             ),
           ),
           if (track.artist.isNotEmpty) ...<Widget>[
-            SizedBox(height: wide ? 8 : 6),
-            Text(
-              track.artist,
-              textAlign: studio.artistAlign,
-              maxLines: studio.artistMaxLines,
-              overflow: TextOverflow.ellipsis,
-              style: _studioTextStyle(
-                type.artist,
-                studio.artistScale,
-                color: NowPlayingStudioResolver.resolveColorWithOpacity(
-                  customColor: studio.artistColor,
-                  opacity: studio.artistOpacity,
-                  fallbackColor: context.ink,
+            SizedBox(height: android ? 4 : (wide ? 8 : 6)),
+            studioText(
+              Text(
+                track.artist,
+                textAlign: artistAlign,
+                maxLines: studio.artistMaxLines,
+                overflow: TextOverflow.ellipsis,
+                style: _studioTextStyle(
+                  type.artist,
+                  studio.artistScale,
+                  color: NowPlayingStudioResolver.resolveColorWithOpacity(
+                    customColor: studio.artistColor,
+                    opacity: studio.artistOpacity,
+                    fallbackColor: context.ink,
+                  ),
                 ),
               ),
+              artistExplicit,
             ),
           ],
-          if (technical.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 6),
-            Text(
-              technical,
-              textAlign: studio.metadataAlign,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: _studioTextStyle(
-                type.meta,
-                studio.metadataScale,
-                color: context.inkAlpha(studio.metadataOpacity),
+          if (album.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 4),
+            studioText(
+              Text(
+                album,
+                key: const ValueKey<String>('player-windows-album'),
+                textAlign: metaAlign,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _studioTextStyle(
+                  type.meta,
+                  studio.metadataScale,
+                  color: context.inkAlpha(0.56),
+                ),
               ),
+              metadataExplicit,
             ),
           ],
-          if (hasTrack && studio.originBadgeVisible) ...<Widget>[
-            const SizedBox(height: 8),
-            _buildStudioOriginBadge(
-              track: track,
-              accent: accent,
-              studio: studio,
-            ),
+          if (android) ...<Widget>[
+            // Android agrupa metadatos y procedencia en una sola fila
+            // centrada; si no caben, la insignia baja sin saturar.
+            if (technical.isNotEmpty ||
+                (hasTrack && studio.originBadgeVisible)) ...<Widget>[
+              const SizedBox(height: 6),
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: <Widget>[
+                  if (technical.isNotEmpty)
+                    Text(
+                      technical,
+                      textAlign: metaAlign,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _studioTextStyle(
+                        type.meta,
+                        studio.metadataScale,
+                        color: context.inkAlpha(studio.metadataOpacity),
+                      ),
+                    ),
+                  if (hasTrack && studio.originBadgeVisible)
+                    _buildStudioOriginBadge(
+                      track: track,
+                      accent: accent,
+                      studio: studio,
+                    ),
+                ],
+              ),
+            ],
+          ] else if (alignStart) ...<Widget>[
+            if (technical.isNotEmpty ||
+                (hasTrack && studio.originBadgeVisible)) ...<Widget>[
+              const SizedBox(height: 10),
+              Wrap(
+                alignment: WrapAlignment.start,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
+                runSpacing: 6,
+                children: <Widget>[
+                  if (technical.isNotEmpty)
+                    Text(
+                      technical,
+                      textAlign: metaAlign,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _studioTextStyle(
+                        type.meta,
+                        studio.metadataScale,
+                        color: context.inkAlpha(studio.metadataOpacity),
+                      ),
+                    ),
+                  if (hasTrack && studio.originBadgeVisible)
+                    _buildStudioOriginBadge(
+                      track: track,
+                      accent: accent,
+                      studio: studio,
+                    ),
+                ],
+              ),
+            ],
+          ] else ...<Widget>[
+            if (technical.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                technical,
+                textAlign: metaAlign,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _studioTextStyle(
+                  type.meta,
+                  studio.metadataScale,
+                  color: context.inkAlpha(studio.metadataOpacity),
+                ),
+              ),
+            ],
+            if (hasTrack && studio.originBadgeVisible) ...<Widget>[
+              const SizedBox(height: 8),
+              _buildStudioOriginBadge(
+                track: track,
+                accent: accent,
+                studio: studio,
+              ),
+            ],
           ],
         ],
       ),
@@ -1951,10 +2592,15 @@ class _TrackInfo extends StatelessWidget {
 /// Acceso discreto a las letras, justo debajo del artista. No altera el
 /// visor de letras: solo abre el mismo panel que el gesto sobre la carátula.
 class _LyricsPeek extends StatelessWidget {
-  const _LyricsPeek({required this.enabled, required this.onPressed});
+  const _LyricsPeek({
+    required this.enabled,
+    required this.onPressed,
+    this.pill = false,
+  });
 
   final bool enabled;
   final VoidCallback onPressed;
+  final bool pill;
 
   @override
   Widget build(BuildContext context) {
@@ -1964,8 +2610,15 @@ class _LyricsPeek extends StatelessWidget {
       icon: Icon(Icons.lyrics_outlined, size: 17),
       label: Text('Letras', style: type.action),
       style: TextButton.styleFrom(
-        foregroundColor: context.inkAlpha(0.72),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        foregroundColor: context.inkAlpha(pill ? 0.82 : 0.72),
+        backgroundColor: pill
+            ? context.ink.withValues(alpha: 0.07)
+            : Colors.transparent,
+        shape: pill ? const StadiumBorder() : null,
+        side: pill
+            ? BorderSide(color: context.ink.withValues(alpha: 0.10))
+            : null,
+        padding: EdgeInsets.symmetric(horizontal: pill ? 16 : 12, vertical: 4),
         minimumSize: const Size(0, 32),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
@@ -2019,11 +2672,13 @@ class _ProgressSection extends ConsumerWidget {
     required this.accent,
     required this.onSeekFraction,
     required this.studio,
+    this.android = false,
   });
 
   final Color accent;
   final ValueChanged<double> onSeekFraction;
   final NowPlayingStudioResolver studio;
+  final bool android;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -2036,6 +2691,7 @@ class _ProgressSection extends ConsumerWidget {
           accent: effectiveAccent,
           onSeekFraction: onSeekFraction,
           showTimes: studio.progressShowTimes,
+          refined: android,
         ),
       ),
     );
@@ -2052,11 +2708,13 @@ class _CleanProgress extends ConsumerStatefulWidget {
     required this.accent,
     required this.onSeekFraction,
     this.showTimes = true,
+    this.refined = false,
   });
 
   /// Alto reservado al riel y su separación antes de los tiempos. El bloque
   /// completo añade la altura de las etiquetas, que crece con el escalado de
-  /// texto del sistema en lugar de recortarlas.
+  /// texto del sistema en lugar de recortarlas. Android amplía el área táctil
+  /// a 30 dp y engrosa el riel a 6 dp, sin cambiar la apariencia de Windows.
   static const double railArea = 24;
   static const double railHeight = 5;
   static const double labelSlot = 18;
@@ -2065,9 +2723,17 @@ class _CleanProgress extends ConsumerStatefulWidget {
   final Color accent;
   final ValueChanged<double> onSeekFraction;
   final bool showTimes;
+  final bool refined;
+
+  double get effectiveRailArea => refined ? 30 : railArea;
+  double get effectiveRailHeight => refined ? 6 : railHeight;
 
   /// Altura estable a escala 1 y suficiente para textos ampliados.
-  static double heightFor(BuildContext context, TextStyle? labelStyle) {
+  static double heightFor(
+    BuildContext context,
+    TextStyle? labelStyle, {
+    double railArea = railArea,
+  }) {
     final double fontSize = labelStyle?.fontSize ?? 11;
     final double scaled = MediaQuery.textScalerOf(context).scale(fontSize);
     return railArea +
@@ -2114,12 +2780,16 @@ class _CleanProgressState extends ConsumerState<_CleanProgress> {
         : '${Formatters.duration(shownPosition)} de ${Formatters.duration(duration)}';
 
     return SizedBox(
-      height: _CleanProgress.heightFor(context, timeStyle),
+      height: _CleanProgress.heightFor(
+        context,
+        timeStyle,
+        railArea: widget.effectiveRailArea,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           SizedBox(
-            height: _CleanProgress.railArea,
+            height: widget.effectiveRailArea,
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints constraints) {
                 final double width = constraints.maxWidth;
@@ -2137,8 +2807,10 @@ class _CleanProgressState extends ConsumerState<_CleanProgress> {
                   }
                 }
 
-                final double thumbDiameter =
-                    (_dragFraction != null || _hovering) ? 12 : 10;
+                final bool activeThumb = _dragFraction != null || _hovering;
+                final double thumbDiameter = widget.refined
+                    ? (activeThumb ? 14 : 11)
+                    : (activeThumb ? 12 : 10);
                 final double thumbLeft = width <= 0
                     ? 0
                     : (shown * width - thumbDiameter / 2).clamp(
@@ -2179,7 +2851,7 @@ class _CleanProgressState extends ConsumerState<_CleanProgress> {
                       onTapCancel: canSeek ? endSeek : null,
                       child: Center(
                         child: SizedBox(
-                          height: _CleanProgress.railArea,
+                          height: widget.effectiveRailArea,
                           width: double.infinity,
                           child: Stack(
                             clipBehavior: Clip.none,
@@ -2189,15 +2861,15 @@ class _CleanProgressState extends ConsumerState<_CleanProgress> {
                                 left: 0,
                                 right: 0,
                                 top:
-                                    (_CleanProgress.railArea -
-                                        _CleanProgress.railHeight) /
+                                    (widget.effectiveRailArea -
+                                        widget.effectiveRailHeight) /
                                     2,
-                                height: _CleanProgress.railHeight,
+                                height: widget.effectiveRailHeight,
                                 child: DecoratedBox(
                                   decoration: BoxDecoration(
                                     color: context.inkAlpha(0.12),
                                     borderRadius: BorderRadius.circular(
-                                      _CleanProgress.railHeight / 2,
+                                      widget.effectiveRailHeight / 2,
                                     ),
                                   ),
                                 ),
@@ -2207,16 +2879,16 @@ class _CleanProgressState extends ConsumerState<_CleanProgress> {
                                   left: 0,
                                   right: 0,
                                   top:
-                                      (_CleanProgress.railArea -
-                                          _CleanProgress.railHeight) /
+                                      (widget.effectiveRailArea -
+                                          widget.effectiveRailHeight) /
                                       2,
-                                  height: _CleanProgress.railHeight,
+                                  height: widget.effectiveRailHeight,
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(
-                                      _CleanProgress.railHeight / 2,
+                                      widget.effectiveRailHeight / 2,
                                     ),
                                     child: LinearProgressIndicator(
-                                      minHeight: _CleanProgress.railHeight,
+                                      minHeight: widget.effectiveRailHeight,
                                       backgroundColor: Colors.transparent,
                                       valueColor: AlwaysStoppedAnimation<Color>(
                                         widget.accent.withValues(alpha: 0.18),
@@ -2227,12 +2899,12 @@ class _CleanProgressState extends ConsumerState<_CleanProgress> {
                               Positioned(
                                 left: 0,
                                 top:
-                                    (_CleanProgress.railArea -
-                                        _CleanProgress.railHeight) /
+                                    (widget.effectiveRailArea -
+                                        widget.effectiveRailHeight) /
                                     2,
-                                height: _CleanProgress.railHeight,
+                                height: widget.effectiveRailHeight,
                                 width: math.max(
-                                  canSeek ? _CleanProgress.railHeight : 0,
+                                  canSeek ? widget.effectiveRailHeight : 0,
                                   shown * width,
                                 ),
                                 child: DecoratedBox(
@@ -2249,7 +2921,7 @@ class _CleanProgressState extends ConsumerState<_CleanProgress> {
                                       ],
                                     ),
                                     borderRadius: BorderRadius.circular(
-                                      _CleanProgress.railHeight / 2,
+                                      widget.effectiveRailHeight / 2,
                                     ),
                                   ),
                                 ),
@@ -2258,7 +2930,7 @@ class _CleanProgressState extends ConsumerState<_CleanProgress> {
                                 Positioned(
                                   left: thumbLeft,
                                   top:
-                                      (_CleanProgress.railArea -
+                                      (widget.effectiveRailArea -
                                           thumbDiameter) /
                                       2,
                                   width: thumbDiameter,
@@ -2343,12 +3015,14 @@ class _TransportControls extends ConsumerWidget {
     required this.accent,
     required this.hasTrack,
     required this.studio,
+    this.android = false,
   });
 
   final PlayerController controller;
   final Color accent;
   final bool hasTrack;
   final NowPlayingStudioResolver studio;
+  final bool android;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -2376,11 +3050,19 @@ class _TransportControls extends ConsumerWidget {
         final double available = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : 360;
+        // Android Ambient Premium: play/pausa protagonista (64 dp) y
+        // secundarios más ligeros; los cinco controles conservan su área
+        // táctil de 48 dp. Windows mantiene sus tamaños originales.
+        final double playBase = android ? 64 : 68;
         final double playDiameter =
             NowPlayingStudioResolver.resolvePlayPauseDiameter(
-              math.min(68, math.max(44, available - 48 * 4 - 14)).toDouble(),
+              math
+                  .min(playBase, math.max(44, available - 48 * 4 - 14))
+                  .toDouble(),
               studio.transportPlayPauseSizeScale,
             );
+        final double secondaryIcon = android ? 22 : 24;
+        final double skipIcon = android ? 34 : 32;
         return Row(
           key: const ValueKey<String>('player-transport'),
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -2391,7 +3073,10 @@ class _TransportControls extends ConsumerWidget {
                 opacity: studio.shuffleOpacity,
                 child: TactileIconButton(
                   tooltip: 'Aleatorio',
-                  iconSize: (24 * studio.shuffleSizeScale).clamp(18, 32),
+                  iconSize: (secondaryIcon * studio.shuffleSizeScale).clamp(
+                    18,
+                    32,
+                  ),
                   onPressed: controller.toggleShuffle,
                   icon: Icons.shuffle_rounded,
                   color: shuffle ? accent : context.inkAlpha(0.54),
@@ -2403,7 +3088,7 @@ class _TransportControls extends ConsumerWidget {
               opacity: studio.transportPreviousOpacity,
               child: TactileIconButton(
                 tooltip: 'Anterior',
-                iconSize: (32 * studio.transportPreviousSizeScale).clamp(
+                iconSize: (skipIcon * studio.transportPreviousSizeScale).clamp(
                   24,
                   40,
                 ),
@@ -2427,7 +3112,10 @@ class _TransportControls extends ConsumerWidget {
               opacity: studio.transportNextOpacity,
               child: TactileIconButton(
                 tooltip: 'Siguiente',
-                iconSize: (32 * studio.transportNextSizeScale).clamp(24, 40),
+                iconSize: (skipIcon * studio.transportNextSizeScale).clamp(
+                  24,
+                  40,
+                ),
                 echoColor: accent,
                 haptic: true,
                 onPressed: controller.next,
@@ -2440,7 +3128,10 @@ class _TransportControls extends ConsumerWidget {
                 opacity: studio.repeatOpacity,
                 child: TactileIconButton(
                   tooltip: _repeatLabel(repeat),
-                  iconSize: (24 * studio.repeatSizeScale).clamp(18, 32),
+                  iconSize: (secondaryIcon * studio.repeatSizeScale).clamp(
+                    18,
+                    32,
+                  ),
                   onPressed: controller.cycleRepeat,
                   icon: repeat == RepeatMode.one
                       ? Icons.repeat_one_rounded
@@ -3762,6 +4453,113 @@ class _ArtworkStage extends ConsumerWidget {
   }
 }
 
+/// Halo ambiental Android detrás de la carátula.
+///
+/// No ocupa espacio de layout: se pinta en los márgenes con `Positioned` y
+/// deriva del acento de la portada. Solo se usa en la composición Android y
+/// con la carátula visible; Windows y la vista de letras no lo reciben.
+class _AmbientArtworkHalo extends StatelessWidget {
+  const _AmbientArtworkHalo({
+    required this.size,
+    required this.accent,
+    required this.child,
+  });
+
+  final double size;
+  final Color accent;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final double inset = size * 0.14;
+    return Stack(
+      alignment: Alignment.center,
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        Positioned(
+          left: -inset,
+          top: -inset,
+          width: size + inset * 2,
+          height: size + inset * 2,
+          child: IgnorePointer(
+            child: KeyedSubtree(
+              key: const ValueKey<String>('player-ambient-halo'),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    colors: <Color>[
+                      accent.withValues(alpha: 0.24),
+                      accent.withValues(alpha: 0.08),
+                      accent.withValues(alpha: 0.0),
+                    ],
+                    stops: const <double>[0, 0.58, 1],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
+
+/// Halo ambiental exclusivo de Windows Ambient Premium.
+///
+/// Usa clave propia para mantenerse aislado del halo de Android (04C-R).
+/// El gradiente se atenúa con la luminancia de la portada para evitar brillos
+/// excesivos en carátulas muy claras.
+class _WindowsAmbientArtworkHalo extends StatelessWidget {
+  const _WindowsAmbientArtworkHalo({
+    required this.size,
+    required this.accent,
+    required this.child,
+  });
+
+  final double size;
+  final Color accent;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color tint =
+        Color.lerp(accent, const Color(0xFF8B5CF6), 0.16) ?? accent;
+    final double strength = (1 - tint.computeLuminance()).clamp(0.45, 1.0);
+    final double inset = size * 0.22;
+    return Stack(
+      alignment: Alignment.center,
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        Positioned(
+          left: -inset,
+          top: -inset,
+          width: size + inset * 2,
+          height: size + inset * 2,
+          child: IgnorePointer(
+            child: KeyedSubtree(
+              key: const ValueKey<String>('player-windows-ambient-halo'),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    colors: <Color>[
+                      tint.withValues(alpha: 0.22 * strength),
+                      tint.withValues(alpha: 0.08 * strength),
+                      tint.withValues(alpha: 0.0),
+                    ],
+                    stops: const <double>[0, 0.56, 1],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
+
 /// Etapa de contenido del reproductor: carátula o letras expandidas.
 ///
 /// Las letras ya no viven dentro del cuadro cuadrado de la carátula; cuando se
@@ -4752,20 +5550,40 @@ class _DynamicBackdrop extends StatelessWidget {
     required this.accent,
     required this.background,
     this.backdrop,
+    this.ambientPremium = false,
+    this.windowsAmbient = false,
   });
 
   final Color accent;
   final Color background;
   final List<Color>? backdrop;
 
+  /// Android Ambient Premium: fondo más profundo, luz ambiental algo más
+  /// presente y viñeta más marcada. Windows conserva los valores originales.
+  final bool ambientPremium;
+
+  /// Windows Ambient Premium: añade un resplandor suave hacia la zona
+  /// izquierda sin alterar ninguno de los parámetros de Android.
+  final bool windowsAmbient;
+
   @override
   Widget build(BuildContext context) {
     final Color deepBase =
-        Color.lerp(background, const Color(0xFF050308), 0.48) ?? background;
+        Color.lerp(
+          background,
+          const Color(0xFF050308),
+          ambientPremium ? 0.58 : 0.48,
+        ) ??
+        background;
     // El halo conserva más identidad de la portada que un violeta fijo; el
     // violeta solo lo asienta en la familia cromática de Polaris.
     final Color ambient =
-        Color.lerp(accent, const Color(0xFF8B5CF6), 0.22) ?? accent;
+        Color.lerp(
+          accent,
+          const Color(0xFF8B5CF6),
+          ambientPremium ? 0.14 : 0.22,
+        ) ??
+        accent;
     final Color ambientLight =
         Color.lerp(ambient, const Color(0xFFFFFFFF), 0.12) ?? ambient;
     final Color ambientDeep = Color.lerp(ambient, deepBase, 0.42) ?? ambient;
@@ -4774,11 +5592,17 @@ class _DynamicBackdrop extends StatelessWidget {
     final double strength = (1 - ambient.computeLuminance()).clamp(0.35, 0.9);
     final List<Color> colors =
         backdrop ??
-        <Color>[
-          Color.lerp(deepBase, ambient, 0.18) ?? deepBase,
-          deepBase,
-          Color.lerp(deepBase, ambientDeep, 0.10) ?? deepBase,
-        ];
+        (ambientPremium
+            ? <Color>[
+                Color.lerp(deepBase, ambient, 0.24) ?? deepBase,
+                deepBase,
+                Color.lerp(deepBase, ambientDeep, 0.16) ?? deepBase,
+              ]
+            : <Color>[
+                Color.lerp(deepBase, ambient, 0.18) ?? deepBase,
+                deepBase,
+                Color.lerp(deepBase, ambientDeep, 0.10) ?? deepBase,
+              ]);
     final Duration duration = context.motion.duration(
       const Duration(milliseconds: 800),
     );
@@ -4801,7 +5625,9 @@ class _DynamicBackdrop extends StatelessWidget {
           top: -130,
           right: -90,
           child: _Glow(
-            color: ambientLight.withValues(alpha: 0.20 * strength),
+            color: ambientLight.withValues(
+              alpha: (ambientPremium ? 0.26 : 0.20) * strength,
+            ),
             size: 420,
             duration: duration,
           ),
@@ -4810,11 +5636,30 @@ class _DynamicBackdrop extends StatelessWidget {
           bottom: -170,
           left: -130,
           child: _Glow(
-            color: ambientDeep.withValues(alpha: 0.13 * strength),
+            color: ambientDeep.withValues(
+              alpha: (ambientPremium ? 0.17 : 0.13) * strength,
+            ),
             size: 460,
             duration: duration,
           ),
         ),
+        if (windowsAmbient && !ambientPremium)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(-0.52, -0.04),
+                    radius: 0.78,
+                    colors: <Color>[
+                      ambient.withValues(alpha: 0.14 * strength),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         // Onda suave integrada en el fondo: acompaña a la paleta de la portada
         // sin añadir recuadros ni competir con los controles.
         Positioned.fill(
@@ -4830,7 +5675,7 @@ class _DynamicBackdrop extends StatelessWidget {
                 radius: 1.1,
                 colors: <Color>[
                   Colors.transparent,
-                  deepBase.withValues(alpha: 0.62),
+                  deepBase.withValues(alpha: ambientPremium ? 0.72 : 0.62),
                 ],
               ),
             ),

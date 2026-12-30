@@ -212,11 +212,10 @@ class _ComponentDetail extends StatelessWidget {
                 ),
               ),
               onRestore: () => onScopeChanged(
-                _editor.updateScopeProperty(
+                _editor.restoreScopeProperty(
                   scope: scope,
                   componentId: definition.id,
                   propertyKey: property.key,
-                  value: property.defaultValue,
                 ),
               ),
             ),

@@ -92,6 +92,24 @@ class NowPlayingStudioResolver {
     return _bool(id, 'visible');
   }
 
+  /// Returns true when a property was customized relative to the catalog default.
+  ///
+  /// normalizedScope persists every property with its default value, so mere
+  /// key presence cannot distinguish a user edit from an untouched default.
+  /// This keeps explicit Studio alignments without changing Windows defaults.
+  bool hasExplicitProperty(String componentId, String key) {
+    final StudioComponentConfig? config = _scope.components[componentId];
+    final Object? stored = config?.properties[key];
+    if (stored == null || config == null) return false;
+    final Object? rawExplicit = config.extra['explicitProperties'];
+    if (rawExplicit is List<Object?>) {
+      return rawExplicit.contains(key);
+    }
+    // Perfiles persistidos antes del marcador: solo difieren del default
+    // cuando el valor guardado es distinto al del catalogo.
+    return stored != _prop(componentId, key)?.defaultValue;
+  }
+
   // ---- Layout (Studio 05) ----
   NowPlayingLayoutConfig get layout => _scope.layout;
   bool get hasLayoutOverrides => !layout.isDefault;
